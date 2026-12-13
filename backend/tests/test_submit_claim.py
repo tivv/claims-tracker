@@ -84,6 +84,34 @@ def test_match_reversed_name_still_refuses_ambiguity():
         submit_claim._one_match(options, "Alex Jordan")
 
 
+def test_parse_dollars_to_cents():
+    assert submit_claim._parse_dollars_to_cents("$20.00") == 2000
+    assert submit_claim._parse_dollars_to_cents("$100") == 10000
+    assert submit_claim._parse_dollars_to_cents("$3,940.00") == 394000
+    assert submit_claim._parse_dollars_to_cents("") == 0
+
+
+def test_diff_service_lines_handles_missing_duplicates_and_unexpected():
+    existing = [
+        ("97032", "07/08/2026", 2000),
+        ("97032", "07/08/2026", 2000),
+        ("99999", "07/08/2026", 5000),  # unexpected bogus line from Anthem OCR
+    ]
+    extracted = [
+        {"procedure_code": "97032", "service_date": "07/08/2026", "amount_cents": 2000},
+        {"procedure_code": "97032", "service_date": "07/08/2026", "amount_cents": 2000},
+        {"procedure_code": "97032", "service_date": "07/08/2026", "amount_cents": 2000},
+        {"procedure_code": "97112", "service_date": "07/08/2026", "amount_cents": 20000},
+    ]
+    missing, unexpected = submit_claim.diff_service_lines(existing, extracted)
+    assert len(missing) == 2
+    assert {(m["procedure_code"], m["amount_cents"]) for m in missing} == {
+        ("97032", 2000),
+        ("97112", 20000),
+    }
+    assert unexpected == [("99999", "07/08/2026", 5000)]
+
+
 def test_match_ignores_case_and_punctuation():
     assert submit_claim.match_patient_options(OPTIONS, "maria alvarez") == [ALVAREZ]
 

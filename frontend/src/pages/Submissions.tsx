@@ -139,6 +139,19 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
     },
   })
 
+  const abandonMutation = useMutation({
+    mutationFn: async () => {
+      await api.claimFiling.cancel().catch(() => {})
+      await api.submissions.delete(createdId!)
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['submissions'] })
+      qc.invalidateQueries({ queryKey: ['dashboard'] })
+      qc.invalidateQueries({ queryKey: ['totals'] })
+      onClose()
+    },
+  })
+
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
     setForm((prev) => ({ ...prev, [k]: e.target.value }))
 
@@ -151,12 +164,21 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
           <p className="text-sm text-gray-600">
             Once you've submitted the claim in that window, confirm it below.
           </p>
-          <div className="flex justify-end gap-3 pt-2">
-            <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">Do it later</button>
-            <button onClick={() => confirmMutation.mutate()} disabled={confirmMutation.isPending}
-              className="px-4 py-2 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 disabled:opacity-50">
-              {confirmMutation.isPending ? 'Saving…' : "I've submitted to Anthem"}
+          <div className="flex items-center justify-between gap-3 pt-2">
+            <button
+              onClick={() => abandonMutation.mutate()}
+              disabled={abandonMutation.isPending || confirmMutation.isPending}
+              className="px-3 py-2 text-sm text-red-600 hover:text-red-800 disabled:opacity-50"
+            >
+              {abandonMutation.isPending ? 'Deleting…' : 'Abandon & delete'}
             </button>
+            <div className="flex gap-3">
+              <button onClick={onClose} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">Do it later</button>
+              <button onClick={() => confirmMutation.mutate()} disabled={confirmMutation.isPending || abandonMutation.isPending}
+                className="px-4 py-2 bg-blue-600 text-white rounded text-sm font-medium hover:bg-blue-700 disabled:opacity-50">
+                {confirmMutation.isPending ? 'Saving…' : "I've submitted to Anthem"}
+              </button>
+            </div>
           </div>
         </div>
       </Modal>

@@ -216,3 +216,42 @@ def test_gemini_env_fallback(monkeypatch):
     result = extraction.extract_submission_fields(b"%PDF-1.4 fake")
     assert result.configured is True
     assert captured["api_key"] == "AIza-env-key"
+
+
+def test_extract_service_lines_splits_suffix_and_builds_modifier_candidates(monkeypatch):
+    _clear_all_keys(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-env-key")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        resp = MagicMock()
+        resp.ok = True
+        resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": (
+                            '{"lines": ['
+                            '{"service_date": "2026-07-08", "procedure_code": "97112GS", "code_suffix": "", "modifiers": ["59"], "amount": "$200.00", "service_location": "11", "sessions": 1},'
+                            '{"service_date": "2026-07-08", "procedure_code": "97026", "code_suffix": "H", "modifiers": ["GP"], "amount": "$75.00", "service_location": "11", "sessions": 1},'
+                            '{"service_date": "2026-07-14", "procedure_code": "98016", "code_suffix": "A", "modifiers": [], "amount": "$75.00", "service_location": "2", "sessions": 1}'
+                            ']}'
+                        )
+                    }]
+                }
+            }]
+        }
+        return resp
+
+    monkeypatch.setattr(extraction.requests, "post", fake_post)
+    res = extraction.extract_service_lines(b"%PDF-1.4 fake")
+    assert res.configured is True
+    assert res.error is None
+    assert res.total_cents == 35000
+    assert len(res.lines) == 3
+    assert res.lines[0].procedure_code == "97112"
+    assert res.lines[0].service_date == "07/08/2026"
+    assert res.lines[0].modifier_candidates == ["GS", "59", ""]
+    assert res.lines[1].procedure_code == "97026"
+    assert res.lines[1].modifier_candidates == ["GP", ""]
+    assert res.lines[2].service_location == "02"
+    assert res.lines[2].modifier_candidates == [""]

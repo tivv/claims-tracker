@@ -83,6 +83,22 @@ class ExtractionResult(BaseModel):
     amount_billed_cents: Optional[int] = None
 
 
+class ServiceLineItem(BaseModel):
+    service_date: str                     # MM/DD/YYYY for Anthem's form
+    procedure_code: str                   # 5-char CPT/HCPCS code
+    modifier_candidates: list[str] = []   # ordered modifiers to try; "" means none
+    amount_cents: int
+    service_location: str = "11"          # 2-digit POS code ("11" in-office, "02" telehealth, etc.)
+    sessions: int = 1
+
+
+class ServiceLinesExtractionResult(BaseModel):
+    configured: bool
+    error: Optional[str] = None
+    lines: list[ServiceLineItem] = []
+    total_cents: int = 0
+
+
 class AnthropicKeyStatus(BaseModel):
     configured: bool
 
@@ -244,6 +260,7 @@ class ClaimFilingStatus(BaseModel):
     submission_id: Optional[str] = None
     last_run_at: Optional[datetime]
     summary: Optional[dict[str, Any]]
+    handoff: Optional[dict[str, Any]] = None
 
 
 # ── Providers ────────────────────────────────────────────────────────────────

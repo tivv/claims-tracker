@@ -24,10 +24,12 @@ Usage (manual):
     CLAIM_MEMBER="Nolan" CLAIM_PDF_PATH=/tmp/claim.pdf \
         python automation/submit_claim.py
 """
+import json
 import os
 import re
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -114,6 +116,28 @@ _STEP_REQUIREMENTS = '[data-testid="claims.claimSubmissionRequirements.title"]'
 _STEP_UPLOAD = '[data-testid="documentUpload-document-documentUpload-dropZone"]'
 _STEP_PROCESSING = '[data-testid="claims.fileProcessor.continueButton"]'
 _STEP_CLAIM_DETAILS = '[data-testid="groupRenderer-claimDetailsFound.title"]'
+
+# Draft-blocked list controls (verified 2026-12-12 via probe_claim_wizard.py).
+_DRAFT_CARD = '[data-testid="claims.draftClaimCardDesktop.draft-card-0"]'
+_DRAFT_CONTINUE = '[data-testid="claims.draftActionButtons.continue-0"]'
+_DRAFT_DELETE = '[data-testid="claims.draftActionButtons.delete-0"]'
+
+# Claim details service-line table and inline Add-line form (verified 2026-12-12
+# via probe_claim_wizard.py --follow).
+_SERVICE_ADD_BUTTON = '[data-testid="repeatableGroup-add-button-serviceList"]'
+_SERVICE_SAVE_BUTTON = '[data-testid="repeatableGroup-inline-save-serviceList"]'
+_SERVICE_DISCARD_BUTTON = '[data-testid="repeatableGroup-inline-discard-serviceList"]'
+_SERVICE_CODE_CELLS = '[data-testid^="serviceList.procedureCode."][data-testid$=".cell"]'
+_SERVICE_DATE_CELLS = '[data-testid^="serviceList.serviceDate."][data-testid$=".cell"]'
+_SERVICE_AMOUNT_CELLS = '[data-testid^="serviceList.amount."][data-testid$=".cell"]'
+_SERVICE_LOCATION_CELLS = '[data-testid^="serviceList.serviceLocation."][data-testid$=".cell"]'
+_LINE_CODE_INPUT = 'input[aria-label="service information, Procedure code"]'
+_LINE_MODIFIER_INPUT = 'input[aria-label="service information, Modifier"]'
+_LINE_AMOUNT_INPUT = 'input[aria-label="service information, Amount (USD)"]'
+_LINE_DATE_INPUT = 'input[aria-label^="service information, Service date"]'
+_LINE_LOCATION_TRIGGER = '[aria-label="service information, Service location"]'
+_LINE_SESSIONS_INPUT = 'input[aria-label="service information, Number of sessions"]'
+_LINE_MODIFIER_ERROR = '[data-testid*=".modifier-error-"]'
 
 # Banner text that means Anthem rejected the upload outright — fail fast rather
 # than polling for the full processing timeout.
@@ -257,7 +281,16 @@ def _wait_for_any_step(page: Page, steps: dict[str, str], what: str,
                     return key
             except Exception:
                 pass
-        _raise_if_draft_blocked(_body_text(page))
+        body = _body_text(page)
+        _raise_if_draft_blocked(body)
+        if "check your network" in body:
+            try:
+                retry = page.get_by_role("button", name="Retry", exact=False).first
+                if retry.count() > 0:
+                    print("Anthem showed 'check your network' — clicking Retry…")
+                    retry.click(timeout=5_000)
+            except Exception:
+                pass
         if clock() >= deadline:
             raise RuntimeError(
                 f"Timed out waiting for {what} (looking for "
@@ -506,9 +539,590 @@ def _selection_took(page: Page, chosen: str, attempts: int = 20,
     return False
 
 
-# ── The wizard ───────────────────────────────────────────────────────────────
+# ── Claim details total check & service-line filler ──────────────────────────
 
-def fill_wizard(page: Page, member: str, pdf_path: str, dry_run: bool = False) -> None:
+def _parse_dollars_to_cents(raw: str) -> int:
+    """Parse '$20.00', '$100', or '$3,940.00' into integer cents; 0 on invalid."""
+    cleaned = re.sub(r"[^0-9.]", "", raw or "")
+    if not cleaned:
+        return 0
+    try:
+        return int(round(float(cleaned) * 100))
+    except ValueError:
+        return 0
+
+
+def diff_service_lines(
+    existing: list[tuple[str, str, int]],
+    extracted: list[dict],
+) -> tuple[list[dict], list[tuple[str, str, int]]]:
+    """Compare Anthem's table rows against LLM-extracted PDF lines.
+
+    Returns ``(missing_from_anthem, unexpected_in_anthem)`` using a multiset
+    keyed by ``(procedure_code, service_date, amount_cents)`` so duplicate
+    identical lines on the same date are handled accurately.
+    """
+    have = Counter(
+        (code.strip().upper(), svc_date.strip(), int(cents))
+        for code, svc_date, cents in existing
+    )
+    missing: list[dict] = []
+    for line in extracted:
+        key = (
+            str(line.get("procedure_code", "")).strip().upper(),
+            str(line.get("service_date", "")).strip(),
+            int(line.get("amount_cents", 0)),
+        )
+        if have[key] > 0:
+            have[key] -= 1
+        else:
+            missing.append(line)
+
+    unexpected: list[tuple[str, str, int]] = []
+    for key, count in have.items():
+        for _ in range(count):
+            unexpected.append(key)
+    return missing, unexpected
+
+
+def compute_missing_lines(
+    existing: list[tuple[str, str, int]],
+    extracted: list[dict],
+) -> list[dict]:
+    """Convenience wrapper returning only the lines missing from Anthem's table."""
+    missing, _ = diff_service_lines(existing, extracted)
+    return missing
+
+
+def _read_service_lines(page: Page) -> tuple[list[tuple[str, str, int]], int]:
+    """Read (procedure_code, service_date, amount_cents) rows from Anthem's table."""
+    try:
+        codes = [t.strip() for t in page.locator(_SERVICE_CODE_CELLS).all_text_contents()]
+        dates = [t.strip() for t in page.locator(_SERVICE_DATE_CELLS).all_text_contents()]
+        amounts = [t.strip() for t in page.locator(_SERVICE_AMOUNT_CELLS).all_text_contents()]
+    except Exception:
+        return [], 0
+    n = min(len(codes), len(dates), len(amounts))
+    rows = [(codes[i].upper(), dates[i], _parse_dollars_to_cents(amounts[i])) for i in range(n)]
+    return rows, sum(r[2] for r in rows)
+
+
+def _write_handoff_state(path: str, data: dict) -> None:
+    if not path:
+        return
+    try:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(p)
+    except Exception:
+        pass
+
+
+def _consume_action(path: str) -> dict | None:
+    if not path:
+        return None
+    p = Path(path)
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text())
+        p.unlink(missing_ok=True)
+        return data
+    except Exception:
+        return None
+
+
+def _select_service_location(page: Page, loc: str) -> None:
+    """Open the Service location dropdown and pick the requested POS code.
+
+    Retries open+click up to 3×: Anthem's dropdown can swallow the first click
+    right after filling the date input, and scrolling the page while the menu
+    is open can dismiss/detach it mid-click.
+    """
+    target_sel = f'[data-testid$="-item-{loc}"]'
+    fallback_sel = '[data-testid$="-item-11"]'
+    trigger = page.locator(_LINE_LOCATION_TRIGGER).first
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            trigger.scroll_into_view_if_needed(timeout=5_000)
+            trigger.click(timeout=5_000)
+            page.locator(f"{target_sel}, {fallback_sel}").first.wait_for(
+                state="visible", timeout=1_500
+            )
+            item = page.locator(target_sel).first
+            if item.count() == 0:
+                item = page.locator(fallback_sel).first
+            item.click(timeout=3_000, force=(attempt > 0))
+            return
+        except Exception as e:
+            last_err = e
+            page.wait_for_timeout(200)
+    if last_err is not None:
+        raise last_err
+
+
+def _add_service_line(page: Page, line: dict) -> tuple[bool, str]:
+    """Add one service line via Anthem's inline 'Add line' form.
+
+    Tries each modifier in line['modifier_candidates'] in order; if Anthem
+    rejects a modifier, falls back to the next candidate (ending with blank).
+    """
+    code = str(line.get("procedure_code", "")).strip().upper()
+    svc_date = str(line.get("service_date", "")).strip()
+    amount_cents = int(line.get("amount_cents", 0))
+    loc = str(line.get("service_location", "11")).strip() or "11"
+    sessions = str(line.get("sessions", 1))
+    candidates = list(line.get("modifier_candidates") or [""])
+    if "" not in candidates:
+        candidates.append("")
+
+    page.locator(_SERVICE_ADD_BUTTON).first.click(timeout=10_000)
+    page.locator(_SERVICE_SAVE_BUTTON).first.wait_for(state="visible", timeout=10_000)
+
+    page.locator(_LINE_CODE_INPUT).first.fill(code, timeout=8_000)
+    page.locator(_LINE_AMOUNT_INPUT).first.fill(f"{amount_cents / 100:.2f}", timeout=8_000)
+    page.locator(_LINE_DATE_INPUT).first.fill(svc_date, timeout=8_000)
+
+    _select_service_location(page, loc)
+
+    page.locator(_LINE_SESSIONS_INPUT).first.fill(sessions, timeout=8_000)
+
+    for mod in candidates:
+        mod_input = page.locator(_LINE_MODIFIER_INPUT).first
+        mod_input.fill(mod, timeout=8_000)
+        page.locator(_SERVICE_SAVE_BUTTON).first.click(timeout=8_000)
+
+        saved = False
+        for _ in range(10):
+            page.wait_for_timeout(250)
+            if page.locator(_SERVICE_SAVE_BUTTON).count() == 0:
+                saved = True
+                break
+            if mod and page.locator(_LINE_MODIFIER_ERROR).count() > 0:
+                break
+        if saved:
+            return True, mod
+
+    try:
+        if page.locator(_SERVICE_DISCARD_BUTTON).count() > 0:
+            page.locator(_SERVICE_DISCARD_BUTTON).first.click(timeout=5_000)
+            page.wait_for_timeout(300)
+    except Exception:
+        pass
+    return False, f"Anthem rejected line {code} on {svc_date} (${amount_cents / 100:.2f})"
+
+
+def _has_missing_service_location(page: Page) -> int:
+    """Count Anthem table rows whose Service location is missing ('Not applicable')."""
+    try:
+        cells = page.locator(_SERVICE_LOCATION_CELLS).all_text_contents()
+    except Exception:
+        return 0
+    return sum(
+        1 for c in cells
+        if "not applicable" in (c or "").lower() or "no service location" in (c or "").lower()
+    )
+
+
+_LOCATION_MODAL_TITLE = "Please select a service location"
+
+
+def _click_modal_button(page: Page, label: str) -> None:
+    try:
+        btn = page.get_by_role("button", name=label, exact=True).last
+        if btn.count() > 0:
+            btn.click(timeout=5_000)
+            return
+    except Exception:
+        pass
+    page.get_by_text(label, exact=True).last.click(timeout=5_000)
+
+
+def _fix_missing_service_locations(
+    page: Page,
+    lines: list[dict],
+    handoff_state_path: str,
+    base_state: dict,
+) -> tuple[int, int, list[str]]:
+    """Fix existing Anthem rows that are missing a Service location.
+
+    Clicks the cell's 'Select a service location' link to open Anthem's
+    'Please select a service location' radio modal, selects the LLM-extracted
+    POS code (defaulting to '11'), and clicks Save.
+    """
+    loc_by_key = {
+        (
+            str(l.get("procedure_code", "")).strip().upper(),
+            str(l.get("service_date", "")).strip(),
+            int(l.get("amount_cents", 0)),
+        ): (str(l.get("service_location", "11")).strip() or "11")
+        for l in lines
+    }
+    try:
+        count = page.locator(_SERVICE_LOCATION_CELLS).count()
+    except Exception:
+        return 0, 0, []
+
+    to_fix: list[tuple[int, str, str, int, str]] = []
+    for i in range(count):
+        try:
+            cell = page.locator(f'[data-testid="serviceList.serviceLocation.{i}.cell"]').first
+            if cell.count() == 0:
+                continue
+            text = (cell.inner_text() or "").lower()
+            if "not applicable" not in text and "no service location" not in text:
+                continue
+            code = (page.locator(f'[data-testid="serviceList.procedureCode.{i}.cell"]').first.inner_text() or "").strip().upper()
+            svc_date = (page.locator(f'[data-testid="serviceList.serviceDate.{i}.cell"]').first.inner_text() or "").strip()
+            amount_cents = _parse_dollars_to_cents(
+                page.locator(f'[data-testid="serviceList.amount.{i}.cell"]').first.inner_text() or ""
+            )
+            loc = loc_by_key.get((code, svc_date, amount_cents), "11")
+            to_fix.append((i, code, svc_date, amount_cents, loc))
+        except Exception:
+            continue
+
+    if not to_fix:
+        return 0, 0, []
+
+    fixed = 0
+    skipped: list[str] = []
+    modal_title = page.get_by_text(_LOCATION_MODAL_TITLE, exact=False).first
+
+    _write_handoff_state(handoff_state_path, {
+        **base_state,
+        "stage": "fixing_locations",
+        "fixed_locations": 0,
+        "total_to_fix_locations": len(to_fix),
+    })
+
+    for i, code, svc_date, amount_cents, loc in to_fix:
+        try:
+            cell = page.locator(f'[data-testid="serviceList.serviceLocation.{i}.cell"]').first
+            link = cell.get_by_text("Select a service location", exact=False).first
+            link.scroll_into_view_if_needed(timeout=5_000)
+            link.click(timeout=8_000)
+            modal_title.wait_for(state="visible", timeout=5_000)
+
+            opt_prefix = f"{loc} -"
+            if page.get_by_text(opt_prefix, exact=False).count() == 0:
+                opt_prefix = "11 -"
+            _check_radio(page, opt_prefix, f"service location {opt_prefix}")
+            page.wait_for_timeout(150)
+            _click_modal_button(page, "Save")
+
+            closed = False
+            for _ in range(16):
+                page.wait_for_timeout(250)
+                if modal_title.count() == 0 or not modal_title.is_visible():
+                    closed = True
+                    break
+            if closed:
+                fixed += 1
+            else:
+                skipped.append(f"Service location on {code} ({svc_date}): modal did not close after Save")
+                try:
+                    _click_modal_button(page, "Cancel")
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"  Could not fix service location on row {i} ({code} {svc_date}): {e}")
+            skipped.append(f"Service location on {code} ({svc_date}): {e}")
+            try:
+                if modal_title.count() > 0 and modal_title.is_visible():
+                    _click_modal_button(page, "Cancel")
+                    page.wait_for_timeout(250)
+            except Exception:
+                pass
+        _write_handoff_state(handoff_state_path, {
+            **base_state,
+            "stage": "fixing_locations",
+            "fixed_locations": fixed,
+            "total_to_fix_locations": len(to_fix),
+        })
+
+    print(f"Fixed missing Service location on {fixed}/{len(to_fix)} Anthem row(s).")
+    return fixed, len(to_fix), skipped
+
+
+def _fill_missing_lines(
+    page: Page,
+    lines: list[dict],
+    handoff_state_path: str,
+    expected_billed_cents: int | None,
+) -> dict:
+    existing, anthem_total = _read_service_lines(page)
+    missing, unexpected = diff_service_lines(existing, lines)
+    llm_total = sum(int(line.get("amount_cents", 0)) for line in lines)
+    print(
+        f"LLM extracted {len(lines)} lines (${llm_total / 100:,.2f}); "
+        f"{len(missing)} missing from Anthem, {len(unexpected)} unexpected in Anthem."
+    )
+
+    if unexpected:
+        unexpected_desc = [
+            f"{code} on {svc_date} (${cents / 100:,.2f})"
+            for code, svc_date, cents in unexpected
+        ]
+        result = {
+            "stage": "unexpected_lines",
+            "anthem_total_cents": anthem_total,
+            "expected_total_cents": expected_billed_cents,
+            "llm_total_cents": llm_total,
+            "anthem_line_count": len(existing),
+            "llm_line_count": len(lines),
+            "unexpected_lines": unexpected_desc,
+            "mismatch": True,
+        }
+        _write_handoff_state(handoff_state_path, result)
+        print(
+            "Stopped before adding lines: Anthem's table contains line(s) not matching "
+            f"the PDF: {unexpected_desc}. Edit or delete them in the browser, then retry."
+        )
+        return result
+
+    added = 0
+    skipped: list[str] = []
+    if missing:
+        _write_handoff_state(handoff_state_path, {
+            "stage": "filling",
+            "anthem_total_cents": anthem_total,
+            "expected_total_cents": expected_billed_cents,
+            "llm_total_cents": llm_total,
+            "anthem_line_count": len(existing),
+            "added": 0,
+            "total_to_add": len(missing),
+            "skipped": [],
+        })
+
+        for idx, line in enumerate(missing, 1):
+            try:
+                ok, detail = _add_service_line(page, line)
+            except Exception as e:
+                ok, detail = False, f"{line.get('procedure_code')} on {line.get('service_date')}: {e}"
+                try:
+                    if page.locator(_SERVICE_DISCARD_BUTTON).count() > 0:
+                        page.locator(_SERVICE_DISCARD_BUTTON).first.click(timeout=3_000)
+                except Exception:
+                    pass
+            if ok:
+                added += 1
+            else:
+                print(f"  Skipped line {idx}/{len(missing)}: {detail}")
+                skipped.append(detail)
+            _write_handoff_state(handoff_state_path, {
+                "stage": "filling",
+                "anthem_total_cents": anthem_total,
+                "expected_total_cents": expected_billed_cents,
+                "llm_total_cents": llm_total,
+                "anthem_line_count": len(existing) + added,
+                "added": added,
+                "total_to_add": len(missing),
+                "skipped": skipped,
+            })
+
+    fixed_locs, total_to_fix_locs, loc_skipped = _fix_missing_service_locations(
+        page,
+        lines,
+        handoff_state_path,
+        {
+            "anthem_total_cents": anthem_total,
+            "expected_total_cents": expected_billed_cents,
+            "llm_total_cents": llm_total,
+            "anthem_line_count": len(existing) + added,
+            "added": added,
+            "total_to_add": len(missing),
+            "skipped": skipped,
+        },
+    )
+    skipped.extend(loc_skipped)
+
+    new_rows, new_total = _read_service_lines(page)
+    remaining_missing_locs = _has_missing_service_location(page)
+    result = {
+        "stage": "filled",
+        "anthem_total_cents": new_total,
+        "expected_total_cents": expected_billed_cents,
+        "llm_total_cents": llm_total,
+        "anthem_line_count": len(new_rows),
+        "added": added,
+        "total_to_add": len(missing),
+        "fixed_locations": fixed_locs,
+        "total_to_fix_locations": total_to_fix_locs,
+        "missing_locations": remaining_missing_locs,
+        "skipped": skipped,
+        "mismatch": expected_billed_cents is not None and new_total != expected_billed_cents,
+    }
+    _write_handoff_state(handoff_state_path, result)
+    print(
+        f"Added {added}/{len(missing)} line(s), fixed {fixed_locs}/{total_to_fix_locs} "
+        f"location(s). Anthem table now has {len(new_rows)} line(s) totaling ${new_total / 100:,.2f}."
+    )
+    return result
+
+
+def _handoff_wait(
+    page: Page,
+    expected_billed_cents: int | None,
+    handoff_state_path: str,
+    action_path: str,
+    timeout_ms: int = _HANDOFF_TIMEOUT_MS,
+) -> None:
+    """Hold on Claim details, check totals & missing locations, and honor actions."""
+    if not handoff_state_path and not action_path and expected_billed_cents is None:
+        _wait_for_close(page, timeout_ms=timeout_ms)
+        return
+
+    existing, anthem_total = _read_service_lines(page)
+    missing_locs = _has_missing_service_location(page)
+    mismatch = expected_billed_cents is not None and anthem_total != expected_billed_cents
+    needs_fix = mismatch or missing_locs > 0
+    state = {
+        "stage": "mismatch" if needs_fix else "handoff",
+        "anthem_total_cents": anthem_total,
+        "expected_total_cents": expected_billed_cents,
+        "anthem_line_count": len(existing),
+        "missing_locations": missing_locs,
+        "mismatch": mismatch,
+    }
+    _write_handoff_state(handoff_state_path, state)
+    if needs_fix:
+        print(
+            f"Claim details needs attention: Anthem extracted ${anthem_total / 100:,.2f} "
+            f"({len(existing)} lines, {missing_locs} missing service location) vs expected "
+            f"${(expected_billed_cents or 0) / 100:,.2f}."
+        )
+
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        try:
+            if page.is_closed():
+                return
+        except Exception:
+            return
+        action = _consume_action(action_path)
+        if action and action.get("action") == "fill_lines":
+            _fill_missing_lines(
+                page,
+                action.get("lines") or [],
+                handoff_state_path,
+                expected_billed_cents,
+            )
+            deadline = time.monotonic() + timeout_ms / 1000
+        try:
+            page.wait_for_timeout(500)
+        except Exception:
+            return
+
+
+_ICON_CHARS = re.compile(r"[\ue000-\uf8ff\U000f0000-\U0010ffff]+")
+
+
+def _clean_draft_summary(raw: str) -> str:
+    """Strip Anthem's icon-font glyphs, column headers, and action button labels."""
+    s = _ICON_CHARS.sub(" ", raw or "")
+    s = " ".join(s.split())
+    s = re.sub(r"^Member\s+Date saved\s+Status\s+Action needed\s*", "", s, flags=re.I)
+    s = re.sub(r"\s*Continue\s+Delete(\s+View document)?\s*$", "", s, flags=re.I)
+    return s.strip()[:240]
+
+
+def _handle_draft_block(
+    page: Page,
+    handoff_state_path: str,
+    action_path: str,
+    timeout_ms: int = _HANDOFF_TIMEOUT_MS,
+) -> str:
+    """Pause on Anthem's draft-blocked screen and wait for Continue or Delete."""
+    draft_summary = ""
+    try:
+        card = page.locator(_DRAFT_CARD).first
+        if card.count() > 0:
+            draft_summary = _clean_draft_summary(card.inner_text() or "")
+    except Exception:
+        pass
+
+    _write_handoff_state(handoff_state_path, {
+        "stage": "draft_blocked",
+        "draft_summary": draft_summary,
+        "anthem_total_cents": 0,
+        "expected_total_cents": None,
+        "anthem_line_count": 0,
+    })
+    print(
+        "Anthem has an unfinished draft blocking new submissions. "
+        "Choose 'Continue existing draft' or 'Delete draft & start fresh' in Claims Tracker."
+    )
+
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        try:
+            if page.is_closed():
+                break
+        except Exception:
+            break
+        action = _consume_action(action_path)
+        kind = action.get("action") if action else None
+        if kind == "continue_draft":
+            _write_handoff_state(handoff_state_path, {
+                "stage": "resuming_draft",
+                "anthem_total_cents": 0,
+                "expected_total_cents": None,
+                "anthem_line_count": 0,
+            })
+            _click_selector(
+                page,
+                [_DRAFT_CONTINUE, '[aria-label="Continue draft submission"]'],
+                "Continue draft button",
+                fallback_texts=["Continue"],
+            )
+            print("Continuing existing Anthem draft…")
+            return "continue"
+        if kind == "delete_draft":
+            _write_handoff_state(handoff_state_path, {
+                "stage": "deleting_draft",
+                "anthem_total_cents": 0,
+                "expected_total_cents": None,
+                "anthem_line_count": 0,
+            })
+            _click_selector(
+                page,
+                [_DRAFT_DELETE, '[aria-label="Delete draft submission"]'],
+                "Delete draft button",
+                fallback_texts=["Delete"],
+            )
+            # Wait briefly for the draft card to clear before restarting.
+            for _ in range(20):
+                page.wait_for_timeout(500)
+                try:
+                    if page.locator(_DRAFT_CARD).count() == 0:
+                        break
+                except Exception:
+                    break
+            print("Deleted existing Anthem draft — restarting wizard…")
+            page.goto(QUESTIONNAIRE_URL, wait_until="domcontentloaded", timeout=60_000)
+            return "deleted"
+        try:
+            page.wait_for_timeout(500)
+        except Exception:
+            break
+
+    raise DraftSubmissionBlockedError(
+        "Anthem has an unfinished draft submission and won't start a new claim "
+        "until it's dealt with."
+    )
+
+
+def _fill_wizard_through_upload(
+    page: Page,
+    member: str,
+    pdf_path: str,
+    dry_run: bool,
+) -> bool:
+    """Drive steps 0–5 (landing through processing). Returns False on dry_run."""
     # 0. The Claims Submission Center must actually render. auth.login can
     #    return a false positive on an expired-but-cookied session — this gate
     #    is where the user signs in if that happens.
@@ -533,7 +1147,7 @@ def fill_wizard(page: Page, member: str, pdf_path: str, dry_run: bool = False) -
         # Exit immediately rather than holding the window: a dry run exists to
         # iterate on selectors, so it must not block for the handoff period.
         print("CLAIM_DRY_RUN=1 — stopping before the upload. Nothing was filed.")
-        return
+        return False
     _click_selector(page, _PATIENT_NEXT, "the Next button (patient)",
                     fallback_texts=_NEXT_BUTTON)
 
@@ -563,6 +1177,33 @@ def fill_wizard(page: Page, member: str, pdf_path: str, dry_run: bool = False) -
     if wait_for_processing_done(page):
         _click_selector(page, _PROCESSING_CONTINUE, "the Continue button (processing)",
                         fallback_texts=_NEXT_BUTTON)
+    return True
+
+
+# ── The wizard ───────────────────────────────────────────────────────────────
+
+def fill_wizard(
+    page: Page,
+    member: str,
+    pdf_path: str,
+    dry_run: bool = False,
+    expected_billed_cents: int | None = None,
+    handoff_state_path: str = "",
+    action_path: str = "",
+) -> None:
+    for attempt in range(2):
+        try:
+            proceed = _fill_wizard_through_upload(page, member, pdf_path, dry_run)
+            if not proceed:
+                return
+            break
+        except DraftSubmissionBlockedError:
+            if not (handoff_state_path and action_path) or attempt > 0:
+                raise
+            decision = _handle_draft_block(page, handoff_state_path, action_path)
+            if decision == "continue":
+                break
+            # decision == "deleted": retry the wizard from the landing page.
 
     # 6. Handoff on "Claim details" — see the module docstring for why this is
     #    the stopping point and not merely a convenient one.
@@ -575,7 +1216,12 @@ def fill_wizard(page: Page, member: str, pdf_path: str, dry_run: bool = False) -
         f"until you do. This window closes automatically in "
         f"{_HANDOFF_TIMEOUT_MS // 60_000} minutes; close it yourself when you're done."
     )
-    _wait_for_close(page)
+    _handoff_wait(
+        page,
+        expected_billed_cents=expected_billed_cents,
+        handoff_state_path=handoff_state_path,
+        action_path=action_path,
+    )
 
 
 def main() -> int:
@@ -583,6 +1229,10 @@ def main() -> int:
     member = os.environ.get("CLAIM_MEMBER", "")
     pdf_path = os.environ.get("CLAIM_PDF_PATH", "")
     dry_run = os.environ.get("CLAIM_DRY_RUN") == "1"
+    handoff_state_path = os.environ.get("CLAIM_HANDOFF_STATE_PATH", "")
+    action_path = os.environ.get("CLAIM_ACTION_PATH", "")
+    billed_raw = os.environ.get("CLAIM_AMOUNT_BILLED_CENTS", "").strip()
+    expected_billed_cents = int(billed_raw) if billed_raw.isdigit() else None
 
     if not pdf_path or not os.path.exists(pdf_path):
         print(f"[input] ERROR: no PDF at {pdf_path!r} — a PDF is required to file a claim.")
@@ -605,7 +1255,15 @@ def main() -> int:
             errors.append(f"auth: {e}")
         else:
             try:
-                fill_wizard(page, member, pdf_path, dry_run=dry_run)
+                fill_wizard(
+                    page,
+                    member,
+                    pdf_path,
+                    dry_run=dry_run,
+                    expected_billed_cents=expected_billed_cents,
+                    handoff_state_path=handoff_state_path,
+                    action_path=action_path,
+                )
             except DraftSubmissionBlockedError as e:
                 print(f"[draft] ERROR: {e}")
                 errors.append(f"draft: {e}")

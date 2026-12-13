@@ -9,7 +9,7 @@ import requests
 
 from app import credentials
 from app.ingest import _parse_date, _parse_money
-from app.schemas import ExtractionResult
+from app.schemas import ExtractionResult, ServiceLineItem, ServiceLinesExtractionResult
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,65 @@ _PROMPT = (
 )
 
 
+_LINES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "lines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "service_date": {"type": "string", "description": "Date of service, ISO YYYY-MM-DD preferred"},
+                    "procedure_code": {"type": "string", "description": "5-character CPT or HCPCS procedure code (e.g. 97112, 97032, 36415)"},
+                    "code_suffix": {"type": "string", "description": "Any extra characters appended to the procedure code in the PDF (e.g. GS from 97112GS); empty string if none"},
+                    "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Modifier codes from the Modifiers column (e.g. ['59'], ['GP', 'GY']); empty array if none"},
+                    "amount": {"type": "string", "description": "Charge amount for this line including dollar sign, e.g. \"$200.00\""},
+                    "service_location": {"type": "string", "description": "2-digit CMS place-of-service code: '11' for in-office, '02' for telehealth/phone/virtual care, '10' for telehealth at home"},
+                    "sessions": {"type": "integer", "description": "Number of sessions or units for this line; 1 if not specified"},
+                },
+                "required": ["service_date", "procedure_code", "code_suffix", "modifiers", "amount", "service_location", "sessions"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["lines"],
+    "additionalProperties": False,
+}
+
+_GEMINI_LINES_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "lines": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "service_date": {"type": "STRING", "description": "Date of service, ISO YYYY-MM-DD preferred"},
+                    "procedure_code": {"type": "STRING", "description": "5-character CPT or HCPCS procedure code (e.g. 97112, 97032, 36415)"},
+                    "code_suffix": {"type": "STRING", "description": "Any extra characters appended to the procedure code in the PDF (e.g. GS from 97112GS); empty string if none"},
+                    "modifiers": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Modifier codes from the Modifiers column (e.g. ['59'], ['GP', 'GY']); empty array if none"},
+                    "amount": {"type": "STRING", "description": "Charge amount for this line including dollar sign, e.g. \"$200.00\""},
+                    "service_location": {"type": "STRING", "description": "2-digit CMS place-of-service code: '11' for in-office, '02' for telehealth/phone/virtual care, '10' for telehealth at home"},
+                    "sessions": {"type": "INTEGER", "description": "Number of sessions or units for this line; 1 if not specified"},
+                },
+                "required": ["service_date", "procedure_code", "code_suffix", "modifiers", "amount", "service_location", "sessions"],
+            },
+        },
+    },
+    "required": ["lines"],
+}
+
+_LINES_PROMPT = (
+    "This is a medical claim or superbill PDF (possibly multi-page). Extract EVERY individual "
+    "service line across ALL pages in order — do not omit or summarize any rows. "
+    "For each row, split any practice-specific suffix off the 5-character CPT/HCPCS code into "
+    "code_suffix (for example, '97112GS' -> procedure_code='97112', code_suffix='GS'; "
+    "'36415ADD' -> procedure_code='36415', code_suffix='ADD'). "
+    "Put modifiers from the Modifiers column in modifiers. Use service_location='02' for "
+    "telemedicine/phone/virtual visits and '11' for in-office visits unless the PDF specifies another POS code."
+)
+
+
 def _clean(s: Optional[str]) -> Optional[str]:
     if not s:
         return None
@@ -54,18 +113,25 @@ def _clean(s: Optional[str]) -> Optional[str]:
     return s or None
 
 
-def _extract_with_anthropic(pdf_bytes: bytes, key: str) -> dict:
+def _extract_with_anthropic(
+    pdf_bytes: bytes,
+    key: str,
+    *,
+    schema: dict = _SCHEMA,
+    prompt: str = _PROMPT,
+    max_tokens: int = 1024,
+) -> dict:
     client = anthropic.Anthropic(api_key=key)
     b64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
     message = client.messages.create(
         model=_MODEL,
-        max_tokens=1024,
-        output_config={"format": {"type": "json_schema", "schema": _SCHEMA}},
+        max_tokens=max_tokens,
+        output_config={"format": {"type": "json_schema", "schema": schema}},
         messages=[{
             "role": "user",
             "content": [
                 {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
-                {"type": "text", "text": _PROMPT},
+                {"type": "text", "text": prompt},
             ],
         }],
     )
@@ -73,10 +139,23 @@ def _extract_with_anthropic(pdf_bytes: bytes, key: str) -> dict:
     return json.loads(text)
 
 
-def _extract_with_gemini(pdf_bytes: bytes, key: str) -> dict:
+def _extract_with_gemini(
+    pdf_bytes: bytes,
+    key: str,
+    *,
+    schema: dict = _GEMINI_SCHEMA,
+    prompt: str = _PROMPT,
+    max_output_tokens: int | None = None,
+) -> dict:
     model = os.environ.get("GEMINI_MODEL", _GEMINI_MODEL)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     b64 = base64.standard_b64encode(pdf_bytes).decode("utf-8")
+    gen_config: dict = {
+        "responseMimeType": "application/json",
+        "responseSchema": schema,
+    }
+    if max_output_tokens is not None:
+        gen_config["maxOutputTokens"] = max_output_tokens
     resp = requests.post(
         url,
         headers={"x-goog-api-key": key, "Content-Type": "application/json"},
@@ -84,15 +163,12 @@ def _extract_with_gemini(pdf_bytes: bytes, key: str) -> dict:
             "contents": [{
                 "parts": [
                     {"inline_data": {"mime_type": "application/pdf", "data": b64}},
-                    {"text": _PROMPT},
+                    {"text": prompt},
                 ],
             }],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseSchema": _GEMINI_SCHEMA,
-            },
+            "generationConfig": gen_config,
         },
-        timeout=60,
+        timeout=90,
     )
     if not resp.ok:
         logger.warning(
@@ -159,4 +235,102 @@ def extract_submission_fields(pdf_bytes: bytes) -> ExtractionResult:
         provider_name=_clean(data.get("provider_name")),
         first_service_date=service_date,
         amount_billed_cents=amount_cents,
+    )
+
+
+def _build_modifier_candidates(code_suffix: str, explicit_modifiers: list[str]) -> list[str]:
+    """Ordered modifier strings to try in Anthem's single Modifier field.
+
+    A 2-char alphanumeric code suffix (e.g. 'GS' from '97112GS', 'VR' from
+    '97112VR') is tried first, followed by explicit modifiers from the Modifiers
+    column, and finally '' (skip modifier if Anthem rejects every candidate).
+    """
+    seen: list[str] = []
+
+    def _add(m: str) -> None:
+        m = m.strip().upper()
+        if len(m) == 2 and m.isalnum() and m not in seen:
+            seen.append(m)
+
+    _add(code_suffix)
+    for mod in explicit_modifiers:
+        for part in str(mod).replace(";", ",").split(","):
+            _add(part)
+    seen.append("")
+    return seen
+
+
+def extract_service_lines(pdf_bytes: bytes) -> ServiceLinesExtractionResult:
+    """Extract every individual service line from a claim/superbill PDF."""
+    gemini_key = (
+        credentials.get_gemini_key()
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GOOGLE_API_KEY")
+    )
+    anthropic_key = credentials.get_anthropic_key() or os.environ.get("ANTHROPIC_API_KEY")
+    if not gemini_key and not anthropic_key:
+        return ServiceLinesExtractionResult(configured=False)
+
+    provider = "gemini" if gemini_key else "anthropic"
+    try:
+        if gemini_key:
+            data = _extract_with_gemini(
+                pdf_bytes,
+                gemini_key,
+                schema=_GEMINI_LINES_SCHEMA,
+                prompt=_LINES_PROMPT,
+                max_output_tokens=16384,
+            )
+        else:
+            data = _extract_with_anthropic(
+                pdf_bytes,
+                anthropic_key,  # type: ignore[arg-type]
+                schema=_LINES_SCHEMA,
+                prompt=_LINES_PROMPT,
+                max_tokens=8192,
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.exception("Service-line extraction failed via %s (%d bytes)", provider, len(pdf_bytes))
+        return ServiceLinesExtractionResult(configured=True, error=str(e))
+
+    items: list[ServiceLineItem] = []
+    for raw in data.get("lines") or []:
+        date_raw = _clean(raw.get("service_date"))
+        code_raw = (_clean(raw.get("procedure_code")) or "").upper()
+        suffix_raw = (_clean(raw.get("code_suffix")) or "").upper()
+        amount_raw = _clean(raw.get("amount"))
+        if not date_raw or not code_raw or not amount_raw:
+            continue
+        # If the model left a suffix attached to a 5-char CPT code, split it.
+        if len(code_raw) > 5 and not suffix_raw:
+            suffix_raw = code_raw[5:]
+            code_raw = code_raw[:5]
+        try:
+            d = _parse_date(date_raw)
+            amount_cents = _parse_money(amount_raw)
+        except (ValueError, AttributeError):
+            continue
+        loc = (_clean(raw.get("service_location")) or "11").strip()
+        if len(loc) == 1 and loc.isdigit():
+            loc = f"0{loc}"
+        sessions = raw.get("sessions")
+        sessions_int = sessions if isinstance(sessions, int) and sessions >= 1 else 1
+        modifiers_raw = raw.get("modifiers") or []
+        candidates = _build_modifier_candidates(
+            suffix_raw,
+            modifiers_raw if isinstance(modifiers_raw, list) else [str(modifiers_raw)],
+        )
+        items.append(ServiceLineItem(
+            service_date=d.strftime("%m/%d/%Y"),
+            procedure_code=code_raw,
+            modifier_candidates=candidates,
+            amount_cents=amount_cents,
+            service_location=loc or "11",
+            sessions=sessions_int,
+        ))
+
+    return ServiceLinesExtractionResult(
+        configured=True,
+        lines=items,
+        total_cents=sum(i.amount_cents for i in items),
     )

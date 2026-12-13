@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -10,9 +11,15 @@ from pathlib import Path
 from app import credentials
 from app.storage import get_storage
 
+_ORIG_SUBPROCESS_RUN = subprocess.run
+_active_proc: subprocess.Popen | None = None
+_cancelled_procs: set[int] = set()
+
 _STATE_FILE = Path(__file__).parent.parent.parent / "data" / "state.json"
 _ESC_STATE_FILE = Path(__file__).parent.parent.parent / "data" / "escalation_state.json"
 _FILING_STATE_FILE = Path(__file__).parent.parent.parent / "data" / "claim_filing_state.json"
+_FILING_HANDOFF_FILE = Path(__file__).parent.parent.parent / "data" / "claim_filing_handoff.json"
+_FILING_ACTION_FILE = Path(__file__).parent.parent.parent / "data" / "claim_filing_action.json"
 _SCRIPT = Path(__file__).parent.parent.parent / "automation" / "fetch_all.py"
 _ESC_SCRIPT = Path(__file__).parent.parent.parent / "automation" / "ih_escalate.py"
 _FILING_SCRIPT = Path(__file__).parent.parent.parent / "automation" / "submit_claim.py"
@@ -72,6 +79,99 @@ def _write_claim_filing(state: dict) -> None:
     _FILING_STATE_FILE.write_text(json.dumps(state))
 
 
+def _read_claim_filing_handoff() -> dict | None:
+    if _FILING_HANDOFF_FILE.exists():
+        try:
+            return json.loads(_FILING_HANDOFF_FILE.read_text())
+        except (json.JSONDecodeError, OSError):
+            pass
+    return None
+
+
+def _clear_claim_filing_ipc() -> None:
+    for path in (_FILING_HANDOFF_FILE, _FILING_ACTION_FILE):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _update_claim_filing_handoff(patch: dict) -> None:
+    cur = _read_claim_filing_handoff() or {}
+    cur.update(patch)
+    _FILING_HANDOFF_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _FILING_HANDOFF_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur))
+    tmp.replace(_FILING_HANDOFF_FILE)
+
+
+def request_claim_filing_action(payload: dict) -> bool:
+    """Write an IPC action for the running submit_claim.py subprocess and
+    immediately advance the handoff stage so the UI transitions without flicker."""
+    with _lock:
+        if not _is_running(_read_claim_filing(), _FILING_TIMEOUT_S):
+            return False
+        action = payload.get("action")
+        if action == "fill_lines":
+            _update_claim_filing_handoff({"stage": "filling", "added": 0, "skipped": []})
+        elif action == "continue_draft":
+            _update_claim_filing_handoff({"stage": "resuming_draft"})
+        elif action == "delete_draft":
+            _update_claim_filing_handoff({"stage": "deleting_draft"})
+        _FILING_ACTION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _FILING_ACTION_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload))
+        tmp.replace(_FILING_ACTION_FILE)
+        return True
+
+
+def request_claim_filing_fill(lines: list[dict]) -> bool:
+    """Signal the running submit_claim.py handoff loop to add LLM-extracted lines."""
+    return request_claim_filing_action({"action": "fill_lines", "lines": lines})
+
+
+def cancel_running_automation() -> bool:
+    """Terminate any running Playwright automation (and its Chromium browser)
+    and reset running state files to idle. Returns True if anything was active."""
+    global _active_proc
+    was_active = False
+    proc: subprocess.Popen | None = None
+    with _lock:
+        was_active = _any_running() or (_active_proc is not None)
+        proc = _active_proc
+        if proc is not None:
+            _cancelled_procs.add(proc.pid)
+        _clear_claim_filing_ipc()
+        for reader, writer, timeout_s in (
+            (_read, _write, _REFRESH_TIMEOUT_S),
+            (_read_escalation, _write_escalation, _ESC_TIMEOUT_S),
+            (_read_claim_filing, _write_claim_filing, _FILING_TIMEOUT_S),
+        ):
+            st = reader()
+            if st.get("status") == "running":
+                writer({**st, "status": "idle", "started_at": None})
+
+    if proc is not None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+    return was_active
+
+
 def _is_running(state: dict, timeout_s: int) -> bool:
     """True only if the state is 'running' AND fresh. A run older than its
     subprocess timeout (plus margin) means the worker died without clearing the
@@ -118,7 +218,12 @@ def get_escalation_status() -> dict:
 
 def get_claim_filing_status() -> dict:
     with _lock:
-        return _normalized(_read_claim_filing(), _FILING_TIMEOUT_S)
+        state = _normalized(_read_claim_filing(), _FILING_TIMEOUT_S)
+        if state.get("status") == "running":
+            handoff = _read_claim_filing_handoff()
+            if handoff is not None:
+                return {**state, "handoff": handoff}
+        return state
 
 
 def notify(title: str, message: str) -> None:
@@ -136,24 +241,68 @@ def notify(title: str, message: str) -> None:
 def _run_subprocess(script: Path, env_extra: dict, timeout_s: int) -> tuple[str, dict]:
     """Run an automation script and normalize the outcome to (status, summary).
 
-    Shared by every job type. Deliberately calls subprocess.run through the
-    module global so tests can monkeypatch app.automation.subprocess.run.
+    Shared by every job type. Preserves monkeypatching of subprocess.run in
+    tests; in production uses Popen(start_new_session=True) so
+    cancel_running_automation() can cleanly terminate the script + Chromium.
     """
+    global _active_proc
+    cmd = [sys.executable, str(script)]
+    cwd = str(script.parent.parent)
+    env = {**os.environ, **env_extra}
     try:
-        result = subprocess.run(
-            [sys.executable, str(script)],
-            cwd=str(script.parent.parent),
-            capture_output=True,
+        if subprocess.run is not _ORIG_SUBPROCESS_RUN:
+            result = subprocess.run(
+                cmd,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env=env,
+            )
+            return (
+                "complete" if result.returncode == 0 else "failed",
+                {
+                    "returncode": result.returncode,
+                    "stdout": result.stdout[-2_000:],
+                    "stderr": result.stderr[-500:],
+                },
+            )
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout_s,
-            env={**os.environ, **env_extra},
+            env=env,
+            start_new_session=True,
         )
+        with _lock:
+            _active_proc = proc
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.communicate()
+            return "failed", {"error": f"timed out after {timeout_s}s"}
+        finally:
+            with _lock:
+                if _active_proc is proc:
+                    _active_proc = None
+                was_cancelled = proc.pid in _cancelled_procs
+                _cancelled_procs.discard(proc.pid)
+
+        if was_cancelled:
+            return "cancelled", {"stdout": (stdout or "")[-2_000:], "stderr": (stderr or "")[-500:]}
         return (
-            "complete" if result.returncode == 0 else "failed",
+            "complete" if proc.returncode == 0 else "failed",
             {
-                "returncode": result.returncode,
-                "stdout": result.stdout[-2_000:],
-                "stderr": result.stderr[-500:],
+                "returncode": proc.returncode,
+                "stdout": (stdout or "")[-2_000:],
+                "stderr": (stderr or "")[-500:],
             },
         )
     except subprocess.TimeoutExpired:
@@ -207,6 +356,9 @@ def run_automation(username: str = "", password: str = "") -> bool:
             {"ANTHEM_USERNAME": creds[0], "ANTHEM_PASSWORD": creds[1]},
             _REFRESH_TIMEOUT_S,
         )
+
+        if status == "cancelled":
+            return
 
         with _lock:
             _write({
@@ -315,6 +467,9 @@ def run_escalation(
         finally:
             _cleanup_pdf(pdf_path)
 
+        if status == "cancelled":
+            return
+
         if status == "complete":
             _mark_escalated(submission_id)
 
@@ -356,7 +511,12 @@ def _classify_claim_filing_failure(summary: dict) -> str:
     return "Anthem claim filing failed — check the Submissions page for details."
 
 
-def run_claim_filing(submission_id: str, member_name: str, pdf_key: str) -> bool:
+def run_claim_filing(
+    submission_id: str,
+    member_name: str,
+    pdf_key: str,
+    amount_billed_cents: int | None = None,
+) -> bool:
     """Spawn submit_claim.py in a background thread. Returns False if any
     Playwright job is already running (single browser at a time).
 
@@ -367,6 +527,7 @@ def run_claim_filing(submission_id: str, member_name: str, pdf_key: str) -> bool
     with _lock:
         if _any_running():
             return False
+        _clear_claim_filing_ipc()
         _write_claim_filing({
             "status": "running",
             "submission_id": submission_id,
@@ -377,22 +538,31 @@ def run_claim_filing(submission_id: str, member_name: str, pdf_key: str) -> bool
 
     def _worker():
         pdf_path = _materialize_pdf(pdf_key)
+        env = {
+            "CLAIM_SUBMISSION_ID": submission_id,
+            "CLAIM_MEMBER": member_name,
+            "CLAIM_PDF_PATH": pdf_path,
+            "CLAIM_HANDOFF_STATE_PATH": str(_FILING_HANDOFF_FILE),
+            "CLAIM_ACTION_PATH": str(_FILING_ACTION_FILE),
+        }
+        if amount_billed_cents is not None:
+            env["CLAIM_AMOUNT_BILLED_CENTS"] = str(amount_billed_cents)
         try:
             # Long timeout: the headful window stays open for sign-in and for the
             # 15-minute handoff while the user completes the remaining steps.
             status, summary = _run_subprocess(
                 _FILING_SCRIPT,
-                {
-                    "CLAIM_SUBMISSION_ID": submission_id,
-                    "CLAIM_MEMBER": member_name,
-                    "CLAIM_PDF_PATH": pdf_path,
-                },
+                env,
                 _FILING_TIMEOUT_S,
             )
         finally:
             _cleanup_pdf(pdf_path)
 
+        if status == "cancelled":
+            return
+
         with _lock:
+            _clear_claim_filing_ipc()
             _write_claim_filing({
                 "status": status,
                 "submission_id": submission_id,

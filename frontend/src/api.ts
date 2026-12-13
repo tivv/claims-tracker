@@ -128,6 +128,24 @@ export const api = {
         body: JSON.stringify({}),
       }),
     status: () => req<ClaimFilingStatus>('/claim-filing/status'),
+    fillLines: () =>
+      req<{ detail: string; line_count: number; total_cents: number }>('/claim-filing/fill-lines', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+    draftAction: (action: 'continue_draft' | 'delete_draft') =>
+      req<{ detail: string }>('/claim-filing/draft-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      }),
+    cancel: () =>
+      req<{ detail: string }>('/claim-filing/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
   },
   providers: {
     aliases: () => req<ProviderAliasResponse[]>('/providers/aliases'),

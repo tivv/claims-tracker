@@ -188,6 +188,28 @@ def wait_for_login_or_session(page: Page, timeout_ms: int = 15_000, poll_ms: int
         page.wait_for_timeout(poll_ms)
 
 
+def _wait_for_portal_ready(page: Page, timeout_ms: int = 15_000) -> None:
+    """Wait for the signed-in portal shell (Log Out link) and initial bootstrap
+    requests to settle before navigating away to a sub-app.
+
+    Leaving /member/home on bare domcontentloaded cancels Anthem's bootstrap
+    calls mid-flight, causing the Claims Submission micro-app to hang for ~60s
+    and show a 'check your network' error.
+    """
+    if not hasattr(page, "wait_for_timeout"):
+        return
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        if _any_present(page, _SESSION_SELECTORS):
+            break
+        page.wait_for_timeout(300)
+    try:
+        page.wait_for_load_state("networkidle", timeout=5_000)
+    except Exception:
+        pass
+    page.wait_for_timeout(1_000)
+
+
 def login(page: Page, username: str, password: str, mfa_timeout: int = 120_000) -> None:
     """Navigate to login, fill credentials, wait up to mfa_timeout ms for MFA completion.
     If a valid session cookie already exists, skips the login form entirely."""
@@ -196,6 +218,7 @@ def login(page: Page, username: str, password: str, mfa_timeout: int = 120_000) 
 
     if wait_for_login_or_session(page) == "session":
         print("Session still active — skipping login.")
+        _wait_for_portal_ready(page)
         return
 
     # Okta-based login: identifier field, then Next, then password on next screen.
@@ -237,6 +260,7 @@ def login(page: Page, username: str, password: str, mfa_timeout: int = 120_000) 
         page.wait_for_url(is_signed_in_url, timeout=30_000)
 
     page.wait_for_load_state("domcontentloaded", timeout=15_000)
+    _wait_for_portal_ready(page)
     check_for_site_error(page)
     print("Logged in.")
 

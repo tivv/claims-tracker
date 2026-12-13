@@ -154,11 +154,39 @@ export interface EscalationStatus {
   summary: Record<string, unknown> | null
 }
 
+export interface ClaimFilingHandoff {
+  stage:
+    | 'draft_blocked'
+    | 'resuming_draft'
+    | 'deleting_draft'
+    | 'handoff'
+    | 'mismatch'
+    | 'unexpected_lines'
+    | 'filling'
+    | 'fixing_locations'
+    | 'filled'
+  draft_summary?: string
+  anthem_total_cents: number
+  expected_total_cents: number | null
+  llm_total_cents?: number
+  anthem_line_count: number
+  llm_line_count?: number
+  added?: number
+  total_to_add?: number
+  fixed_locations?: number
+  total_to_fix_locations?: number
+  missing_locations?: number
+  skipped?: string[]
+  unexpected_lines?: string[]
+  mismatch?: boolean
+}
+
 export interface ClaimFilingStatus {
   status: 'idle' | 'running' | 'complete' | 'failed'
   submission_id: string | null
   last_run_at: string | null
   summary: Record<string, unknown> | null
+  handoff?: ClaimFilingHandoff | null
 }
 
 export interface ProviderAliasResponse {
