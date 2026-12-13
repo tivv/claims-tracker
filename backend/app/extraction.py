@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import os
 from typing import Optional
 
@@ -9,6 +10,8 @@ import requests
 from app import credentials
 from app.ingest import _parse_date, _parse_money
 from app.schemas import ExtractionResult
+
+logger = logging.getLogger(__name__)
 
 _MODEL = "claude-sonnet-4-6"
 _GEMINI_MODEL = "gemini-flash-latest"
@@ -91,10 +94,24 @@ def _extract_with_gemini(pdf_bytes: bytes, key: str) -> dict:
         },
         timeout=60,
     )
+    if not resp.ok:
+        logger.warning(
+            "Gemini API HTTP %s for model %s: %s",
+            resp.status_code,
+            model,
+            (resp.text or "")[:1000],
+        )
     resp.raise_for_status()
     body = resp.json()
-    parts = body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    candidates = body.get("candidates") or []
+    parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
     text = next((p["text"] for p in parts if "text" in p), "")
+    if not text:
+        logger.warning(
+            "Gemini API returned no text part for model %s: %s",
+            model,
+            json.dumps(body)[:1000],
+        )
     return json.loads(text)
 
 
@@ -114,12 +131,14 @@ def extract_submission_fields(pdf_bytes: bytes) -> ExtractionResult:
     if not gemini_key and not anthropic_key:
         return ExtractionResult(configured=False)
 
+    provider = "gemini" if gemini_key else "anthropic"
     try:
         if gemini_key:
             data = _extract_with_gemini(pdf_bytes, gemini_key)
         else:
             data = _extract_with_anthropic(pdf_bytes, anthropic_key)  # type: ignore[arg-type]
     except Exception as e:  # noqa: BLE001 — degrade gracefully to manual entry
+        logger.exception("PDF extraction failed via %s (%d bytes)", provider, len(pdf_bytes))
         return ExtractionResult(configured=True, error=str(e))
 
     billed_raw = _clean(data.get("amount_billed"))

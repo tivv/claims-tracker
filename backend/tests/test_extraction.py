@@ -125,16 +125,41 @@ def test_malformed_values_degrade_to_none(monkeypatch):
     assert result.member_name == "Jordan Rivera"
 
 
-def test_api_error_is_captured(monkeypatch):
+def test_api_error_is_captured(monkeypatch, caplog):
     _clear_all_keys(monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     client = MagicMock()
     client.messages.create.side_effect = RuntimeError("boom")
     monkeypatch.setattr(extraction.anthropic, "Anthropic", lambda *a, **k: client)
-    result = extraction.extract_submission_fields(b"%PDF-1.4 fake")
+    with caplog.at_level("WARNING", logger=extraction.logger.name):
+        result = extraction.extract_submission_fields(b"%PDF-1.4 fake")
     assert result.configured is True
     assert "boom" in result.error
     assert result.member_name is None
+    assert "PDF extraction failed via anthropic" in caplog.text
+    assert "boom" in caplog.text
+
+
+def test_gemini_http_error_logs_response_body(monkeypatch, caplog):
+    _clear_all_keys(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-env-key")
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        resp = MagicMock()
+        resp.ok = False
+        resp.status_code = 429
+        resp.text = '{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}'
+        resp.raise_for_status.side_effect = extraction.requests.HTTPError("429 Too Many Requests")
+        return resp
+
+    monkeypatch.setattr(extraction.requests, "post", fake_post)
+    with caplog.at_level("WARNING", logger=extraction.logger.name):
+        result = extraction.extract_submission_fields(b"%PDF-1.4 fake")
+    assert result.configured is True
+    assert "429" in result.error
+    assert "Gemini API HTTP 429" in caplog.text
+    assert "RESOURCE_EXHAUSTED" in caplog.text
+    assert "PDF extraction failed via gemini" in caplog.text
 
 
 def test_gemini_extraction_success(monkeypatch):
