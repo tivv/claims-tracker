@@ -74,6 +74,7 @@ Install these first if you don't already have them:
 | **git**                          | To download the code                | `git --version`      |
 | **An Anthem account**            | The app logs in to pull your claims | —                    |
 | **(optional) Anthropic API key** | Enables PDF auto-fill of new claims | —                    |
+| **(optional) Gemini or Anthropic API key** | Enables PDF auto-fill of new claims | —                    |
 
 If `python3`, `node`, or `git` are missing, install them (e.g. from
 [python.org](https://www.python.org/downloads/), [nodejs.org](https://nodejs.org/), and
@@ -97,6 +98,8 @@ from a clone it runs `npm ci && npm run build` for you), provisions a pinned Pyt
 the backend dependencies (via [`uv`](https://docs.astral.sh/uv/)), downloads the
 automation browser (Chromium), prompts for your Anthem login and an optional Anthropic API
 key — stored only in the macOS Keychain — and loads the two launchd agents described under
+automation browser (Chromium), prompts for your Anthem login and an optional Gemini or
+Anthropic API key — stored only in the macOS Keychain — and loads the two launchd agents described under
 [How it runs](#how-it-runs). When it finishes, the app is running at
 <http://localhost:8000>.
 
@@ -110,10 +113,12 @@ time (e.g. after a password change):
 
 ```bash
 backend/.venv/bin/python deploy/store_credentials.py              # Anthem login
+backend/.venv/bin/python deploy/store_credentials.py --gemini     # Gemini API key
 backend/.venv/bin/python deploy/store_credentials.py --anthropic  # Anthropic API key
 ```
 
 Without an Anthropic key, PDF auto-fill is unavailable and you enter claims manually.
+Without a Gemini or Anthropic key, PDF auto-fill is unavailable and you enter claims manually.
 
 ### Updating a from-source install
 

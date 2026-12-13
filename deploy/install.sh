@@ -61,6 +61,16 @@ read -r ans < /dev/tty || ans=""
 case "$ans" in
   y|Y) "$VENV/bin/python" "$ROOT/deploy/store_credentials.py" --anthropic < /dev/tty ;;
 esac
+if (cd "$ROOT/backend" && "$VENV/bin/python" -c "import sys; from app import credentials; sys.exit(0 if (credentials.get_gemini_key() or credentials.get_anthropic_key()) else 1)"); then
+  echo "PDF auto-fill API key already in the Keychain - leaving it as-is."
+else
+  printf "Set up an API key for PDF auto-fill? [g]emini / [a]nthropic / [N]one: "
+  read -r ans < /dev/tty || ans=""
+  case "$ans" in
+    g*|G*) "$VENV/bin/python" "$ROOT/deploy/store_credentials.py" --gemini < /dev/tty ;;
+    a*|A*) "$VENV/bin/python" "$ROOT/deploy/store_credentials.py" --anthropic < /dev/tty ;;
+  esac
+fi
 
 # 7. Install + load the launchd agents (no npm - dist is prebuilt).
 mkdir -p "$ROOT/data/logs" "$AGENTS"

@@ -21,5 +21,7 @@ Left in place (delete manually for a clean slate):
   - Your data:        $ROOT/data        (SQLite database, uploaded PDFs)
   - The app + venv:   $ROOT
   - Keychain entries: services 'claims-tracker-anthem' and 'claims-tracker-anthropic'
+  - Keychain entries: services 'claims-tracker-anthem', 'claims-tracker-gemini',
+                      and 'claims-tracker-anthropic'
                       (remove via Keychain Access if you want them gone)
 EOF
