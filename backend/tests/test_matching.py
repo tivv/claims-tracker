@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy.orm import Session
 from app.models import Match, ProviderAlias
-from app.matching import normalize, _provider_matches, run_matching
+from app.matching import normalize, _first_name, _provider_matches, run_matching
 from datetime import date
 
 
@@ -26,6 +26,20 @@ class TestNormalize:
 
     def test_empty_string(self):
         assert normalize("") == ""
+
+
+class TestFirstName:
+    def test_first_last(self):
+        assert _first_name("Alex Carter") == "alex"
+
+    def test_last_comma_first(self):
+        assert _first_name("Carter, Alex") == "alex"
+
+    def test_last_comma_first_middle(self):
+        assert _first_name("Carter, Alex M.") == "alex"
+
+    def test_single_name(self):
+        assert _first_name("Alex") == "alex"
 
 
 class TestProviderMatches:

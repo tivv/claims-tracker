@@ -8,6 +8,7 @@ Gemini API key (PDF auto-fill):
     backend/.venv/bin/python deploy/store_credentials.py --gemini
 """
 import getpass
+import readline  # noqa: F401 — enable line editing so arrow keys don't emit raw escape codes
 import sys
 from pathlib import Path
 

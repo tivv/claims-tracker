@@ -45,6 +45,8 @@ DOB_DIEGO = "DIEGO R ALVAREZ (02/14/2019)"
     (NEWBORN, ("newborn", "")),
     ("Diego", ("diego", "")),
     ("Diego Alvarez", ("diego", "alvarez")),
+    ("Alvarez, Diego", ("diego", "alvarez")),
+    ("Alvarez, Diego R.", ("diego", "alvarez")),
     ("  diego   alvarez  ", ("diego", "alvarez")),
     ("MARIA JANE O'CONNOR", ("maria", "oconnor")),  # punctuation dropped
     ("", ("", "")),
@@ -68,6 +70,18 @@ def test_match_first_name_only_member():
 
 def test_match_full_name_member():
     assert submit_claim.match_patient_options(OPTIONS, "Maria Alvarez") == [ALVAREZ]
+
+
+def test_match_reversed_name_with_or_without_comma():
+    assert submit_claim.match_patient_options(OPTIONS, "Alvarez, Diego") == [DIEGO]
+    assert submit_claim.match_patient_options(OPTIONS, "Alvarez Diego") == [DIEGO]
+
+
+def test_match_reversed_name_still_refuses_ambiguity():
+    options = ["ALEX JORDAN", "JORDAN ALEX"]
+    assert len(submit_claim.match_patient_options(options, "Alex Jordan")) == 2
+    with pytest.raises(submit_claim.AmbiguousPatientError):
+        submit_claim._one_match(options, "Alex Jordan")
 
 
 def test_match_ignores_case_and_punctuation():

@@ -16,8 +16,12 @@ def normalize(s: str) -> str:
 
 def _first_name(s: str) -> str:
     """Normalized first name only. Anthem claims store first-name-only patient
-    names, while submissions may hold a full member name — compare on first name
-    so the two still link."""
+    names, while submissions may hold a full member name (including "Last, First")
+    — compare on first name so the two still link."""
+    if "," in s:
+        _, after = s.split(",", 1)
+        if after.strip():
+            s = after
     parts = normalize(s).split(' ')
     return parts[0] if parts and parts[0] else ''
 

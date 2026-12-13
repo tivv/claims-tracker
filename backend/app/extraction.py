@@ -19,7 +19,7 @@ _GEMINI_MODEL = "gemini-flash-latest"
 _SCHEMA = {
     "type": "object",
     "properties": {
-        "member_name": {"type": "string", "description": "Patient or member full name; empty string if not found"},
+        "member_name": {"type": "string", "description": "Patient or member full name in First Last order (not Last, First); empty string if not found"},
         "provider_name": {"type": "string", "description": "Provider, practice, or facility name; empty string if not found"},
         "first_service_date": {"type": "string", "description": "Earliest date of service if several appear, ISO YYYY-MM-DD preferred; empty string if not found"},
         "amount_billed": {"type": "string", "description": "Total amount billed including the dollar sign, e.g. \"$570.00\"; empty string if not found"},
@@ -31,7 +31,7 @@ _SCHEMA = {
 _GEMINI_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "member_name": {"type": "STRING", "description": "Patient or member full name; empty string if not found"},
+        "member_name": {"type": "STRING", "description": "Patient or member full name in First Last order (not Last, First); empty string if not found"},
         "provider_name": {"type": "STRING", "description": "Provider, practice, or facility name; empty string if not found"},
         "first_service_date": {"type": "STRING", "description": "Earliest date of service if several appear, ISO YYYY-MM-DD preferred; empty string if not found"},
         "amount_billed": {"type": "STRING", "description": "Total amount billed including the dollar sign, e.g. \"$570.00\"; empty string if not found"},

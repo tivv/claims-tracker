@@ -143,11 +143,16 @@ _PLACEHOLDER = re.compile(r"^\s*(select a patient|select|choose|--)", re.I)
 def _normalize_name(raw: str) -> tuple[str, str]:
     """"JOHN G O'LEARY (01/19/1981)" -> ("john", "oleary").
 
-    Strips the trailing (DOB), lowercases, drops punctuation so O'LEARY and
-    OLeary agree, and removes middle initials (single-letter interior tokens).
-    Returns (first, last); last is "" for single-token names like "Newborn".
+    Strips the trailing (DOB), reorders "Last, First" to "First Last",
+    lowercases, drops punctuation so O'LEARY and OLeary agree, and removes
+    middle initials (single-letter interior tokens). Returns (first, last);
+    last is "" for single-token names like "Newborn".
     """
     s = _DOB_SUFFIX.sub("", raw or "").strip()
+    if "," in s:
+        last_part, first_part = s.split(",", 1)
+        if first_part.strip():
+            s = f"{first_part} {last_part}"
     s = re.sub(r"[^a-z0-9 ]", "", s.lower())
     parts = [p for p in s.split() if p]
     if len(parts) >= 3:
@@ -162,8 +167,10 @@ def match_patient_options(options: list[str], member: str) -> list[str]:
 
     Compares first names always, and surnames only when BOTH sides have one —
     submissions store either "Nolan" or "Nolan O'Leary", and the "Newborn"
-    option has no surname at all. Returns every hit; the caller refuses to act
-    unless there is exactly one.
+    option has no surname at all. Also accepts reversed "Last First" order
+    when both sides have two names (extractors may output either order, with
+    or without a comma). Returns every hit; the caller refuses to act unless
+    there is exactly one.
     """
     m_first, m_last = _normalize_name(member)
     if not m_first:
@@ -173,11 +180,10 @@ def match_patient_options(options: list[str], member: str) -> list[str]:
         if _PLACEHOLDER.match(opt or ""):
             continue
         o_first, o_last = _normalize_name(opt)
-        if o_first != m_first:
-            continue
-        if m_last and o_last and m_last != o_last:
-            continue
-        hits.append(opt)
+        direct = o_first == m_first and (not m_last or not o_last or m_last == o_last)
+        swapped = bool(m_last and o_last) and (o_first == m_last and o_last == m_first)
+        if direct or swapped:
+            hits.append(opt)
     return hits
 
 
