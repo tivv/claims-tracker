@@ -76,7 +76,7 @@ class TestRunMatching:
         result = run_matching(db)
         assert len(result.auto_matched) == 1
         assert result.auto_matched[0] == (sub.id, claim.claim_number)
-        assert db.get(Match, sub.id) is not None
+        assert db.get(Match, claim.claim_number) is not None
 
     def test_auto_match_prefix_provider(self, db: Session, make_submission, make_claim):
         sub = make_submission(provider_name="Sunrise Behavior Therapy LLC")
@@ -144,3 +144,98 @@ class TestRunMatching:
         result = run_matching(db)
         # claim is already matched, sub2 should get no match
         assert result.auto_matched == []
+
+    def test_date_range_auto_matches_exact_received_date_split_ignoring_noise(
+        self, db: Session, make_submission, make_claim
+    ):
+        # Mirrors real Jan 2026 Azzolino 5-way split with unrelated "Patient View Only" noise.
+        db.add(ProviderAlias(
+            canonical_name="azzolino chiropractic neurology",
+            anthem_name="patient view only",
+        ))
+        db.commit()
+        sub = make_submission(
+            member_name="Vladyslav Tymchyshyn",
+            provider_name="Azzolino Chiropractic Neurology",
+            service_date=date(2026, 1, 10),
+            service_date_end=date(2026, 1, 31),
+            amount_billed=480_500,
+            expected_reimbursement=480_500,
+        )
+        # 5 true split claims sharing received_date=2026-04-06, summing to $4,805.00
+        split_specs = [
+            ("CLM-A1", date(2026, 1, 10), 66_500),
+            ("CLM-A2", date(2026, 1, 14), 69_500),
+            ("CLM-A3", date(2026, 1, 17), 84_500),
+            ("CLM-A4", date(2026, 1, 28), 66_500),
+            ("CLM-A5", date(2026, 1, 31), 193_500),
+        ]
+        for num, dt, amt in split_specs:
+            make_claim(
+                claim_number=num, patient_name="Vladyslav", provider_name="Patient View Only",
+                service_date=dt, received_date=date(2026, 4, 6),
+                status="Approved", billed=amt, plan_paid=amt,
+            )
+        # Unrelated "Patient View Only" noise inside the same date range on different received_dates
+        make_claim(
+            claim_number="CLM-NOISE-1", patient_name="Vladyslav", provider_name="Patient View Only",
+            service_date=date(2026, 1, 16), received_date=date(2026, 4, 11),
+            status="Approved", billed=15_000, plan_paid=15_000,
+        )
+        make_claim(
+            claim_number="CLM-NOISE-2", patient_name="Vladyslav", provider_name="Patient View Only",
+            service_date=date(2026, 1, 19), received_date=date(2026, 1, 26),
+            status="Approved", billed=21_315, plan_paid=1_521,
+        )
+
+        result = run_matching(db)
+        matched_nums = {cn for _, cn in result.auto_matched}
+        assert matched_nums == {"CLM-A1", "CLM-A2", "CLM-A3", "CLM-A4", "CLM-A5"}
+        assert result.suggestions == []
+
+    def test_chaotic_multi_claim_set_goes_to_suggestions_not_auto(
+        self, db: Session, make_submission, make_claim
+    ):
+        # Mirrors July 2026 case where Anthem created duplicate Approved/Pending/Denied claims
+        # on the same received_date whose sum exceeds amount_billed.
+        sub = make_submission(
+            service_date=date(2026, 7, 8),
+            service_date_end=date(2026, 7, 29),
+            amount_billed=394_000,
+            expected_reimbursement=394_000,
+        )
+        make_claim(claim_number="CLM-1", service_date=date(2026, 7, 8), received_date=date(2026, 12, 12),
+                   status="Approved", billed=186_000, plan_paid=186_000)
+        make_claim(claim_number="CLM-2", service_date=date(2026, 7, 8), received_date=date(2026, 12, 12),
+                   status="Pending", billed=215_500, plan_paid=0)
+        make_claim(claim_number="CLM-3", service_date=date(2026, 7, 18), received_date=date(2026, 12, 12),
+                   status="Approved", billed=156_000, plan_paid=156_000)
+        make_claim(claim_number="CLM-4", service_date=date(2026, 7, 29), received_date=date(2026, 12, 12),
+                   status="Approved", billed=52_000, plan_paid=52_000)
+
+        result = run_matching(db)
+        assert result.auto_matched == []
+        assert len(result.suggestions) == 1
+        assert result.suggestions[0][0] == sub.id
+        assert set(result.suggestions[0][1]) == {"CLM-1", "CLM-2", "CLM-3", "CLM-4"}
+
+    def test_partially_matched_submission_suggests_remaining_claims_never_auto(
+        self, db: Session, make_submission, make_claim
+    ):
+        sub = make_submission(
+            service_date=date(2026, 4, 1),
+            service_date_end=date(2026, 4, 29),
+            amount_billed=208_000,
+            expected_reimbursement=208_000,
+        )
+        c1 = make_claim(claim_number="CLM-1", service_date=date(2026, 4, 1), received_date=date(2026, 5, 23),
+                        status="Approved", billed=136_000, plan_paid=136_000)
+        c2 = make_claim(claim_number="CLM-2", service_date=date(2026, 4, 29), received_date=date(2026, 5, 23),
+                        status="Approved", billed=72_000, plan_paid=72_000)
+        db.add(Match(submission_id=sub.id, anthem_claim_number=c1.claim_number, match_type="auto"))
+        db.commit()
+
+        result = run_matching(db)
+        # Never auto-matches onto an already-matched submission, but surfaces CLM-2 as suggestion.
+        assert result.auto_matched == []
+        assert result.suggestions == [(sub.id, ["CLM-2"])]

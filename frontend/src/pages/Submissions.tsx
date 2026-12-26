@@ -9,7 +9,10 @@ import ClaimFilingPanel from '../components/ClaimFilingPanel'
 import FileWithAnthemModal from '../components/FileWithAnthemModal'
 import AlertBadge from '../components/Alert'
 import RedactedName from '../components/RedactedName'
-import { computeExpected, formatCents, formatDate, isInterestingSubmission, normalizeProvider } from '../utils'
+import {
+  computeExpected, formatCents, formatDate, formatDateRange,
+  isInterestingSubmission, normalizeProvider, statusBadgeClass, statusBreakdown,
+} from '../utils'
 import { useYear } from '../context/YearContext'
 import { useRedact } from '../context/RedactContext'
 
@@ -56,6 +59,7 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
     member_name: initial?.member_name ?? '',
     provider_name: initial?.provider_name ?? '',
     service_date: initial?.service_date ?? '',
+    service_date_end: initial?.service_date_end ?? '',
     amount_billed: initial ? String(initial.amount_billed / 100) : '',
     expected_reimbursement: initial ? String(initial.expected_reimbursement / 100) : '',
     network_treatment: (initial?.network_treatment ?? 'out_of_network') as SubmissionCreate['network_treatment'],
@@ -98,6 +102,7 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
       if (isEdit) {
         return api.submissions.update(initial!.id, {
           ...form,
+          service_date_end: form.service_date_end || null,
           submitted_date: form.submitted_date || undefined,
           network_treatment: networkTreatment,
           ...dollars,
@@ -107,6 +112,7 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
           member_name: form.member_name,
           provider_name: form.provider_name,
           service_date: form.service_date,
+          ...(form.service_date_end ? { service_date_end: form.service_date_end } : {}),
           network_treatment: networkTreatment,
           submission_method: form.submission_method,
           notes: form.notes,
@@ -207,14 +213,19 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
             <input type="date" value={form.service_date} onChange={set('service_date')}
               className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
-          {(isEdit || skipUpload) && (
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Submitted Date</label>
-              <input type="date" value={form.submitted_date} onChange={set('submitted_date')}
-                className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-          )}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">End Service Date <span className="text-gray-400 font-normal">(optional)</span></label>
+            <input type="date" value={form.service_date_end} min={form.service_date || undefined} onChange={set('service_date_end')}
+              className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
         </div>
+        {(isEdit || skipUpload) && (
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Submitted Date</label>
+            <input type="date" value={form.submitted_date} onChange={set('submitted_date')}
+              className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+        )}
         <datalist id="member-options">
           {!redact && memberNames.map((n) => <option key={n} value={n} />)}
         </datalist>
@@ -293,6 +304,7 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
                         member_name: r.member_name ?? p.member_name,
                         provider_name: r.provider_name ?? p.provider_name,
                         service_date: r.first_service_date ?? p.service_date,
+                        service_date_end: r.last_service_date ?? p.service_date_end,
                         amount_billed: r.amount_billed_cents != null ? String(r.amount_billed_cents / 100) : p.amount_billed,
                       }))
                     } catch {
@@ -409,23 +421,25 @@ export default function Submissions() {
                     <Link to={`/submissions/${sub.id}`} className="font-medium text-blue-600 hover:underline"><RedactedName value={sub.member_name} /></Link>
                   </td>
                   <td className="px-4 py-3 text-gray-700">{sub.provider_name}</td>
-                  <td className="px-4 py-3 text-gray-500">{formatDate(sub.service_date)}</td>
+                  <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{formatDateRange(sub.service_date, sub.service_date_end)}</td>
                   <td className="px-4 py-3">{formatCents(sub.amount_billed)}</td>
                   <td className="px-4 py-3">{formatCents(sub.expected_reimbursement)}</td>
                   <td className="px-4 py-3 text-gray-500">{formatDate(sub.submitted_date)}</td>
                   <td className="px-4 py-3">
-                    <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${sub.anthem_claim_number ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                      {sub.anthem_claim_number ? 'Matched' : 'Unmatched'}
+                    <span className={`text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${sub.anthem_claim_count > 0 ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
+                      {sub.anthem_claim_count === 0
+                        ? 'Unmatched'
+                        : sub.anthem_claim_count === 1
+                        ? 'Matched'
+                        : `Matched (${sub.anthem_claim_count})`}
                     </span>
                   </td>
                   <td className="px-4 py-3">
                     {sub.anthem_claim_status ? (
-                      <span className={`text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${
-                        sub.anthem_claim_status === 'Approved' ? 'bg-green-100 text-green-700'
-                        : sub.anthem_claim_status === 'Denied' ? 'bg-red-100 text-red-700'
-                        : sub.anthem_claim_status === 'Missing Info' ? 'bg-red-100 text-red-700'
-                        : 'bg-amber-100 text-amber-700'
-                      }`}>
+                      <span
+                        title={statusBreakdown(sub.anthem_totals)}
+                        className={`text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${statusBadgeClass(sub.anthem_claim_status)}`}
+                      >
                         {sub.anthem_claim_status}
                       </span>
                     ) : <span className="text-gray-300">—</span>}

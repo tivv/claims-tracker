@@ -24,7 +24,17 @@ def test_dashboard_empty(client):
     resp = client.get("/api/dashboard")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["counts"] == {"missing": 0, "stale_pending": 0, "denied": 0, "needs_refile": 0, "underpaid": 0, "overpaid": 0, "unsubmitted": 0, "vanished": 0}
+    assert data["counts"] == {
+        "missing": 0,
+        "stale_pending": 0,
+        "denied": 0,
+        "needs_refile": 0,
+        "underpaid": 0,
+        "billed_mismatch": 0,
+        "overpaid": 0,
+        "unsubmitted": 0,
+        "vanished": 0,
+    }
     assert data["alerts"] == []
 
 

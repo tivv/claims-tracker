@@ -52,3 +52,21 @@ def test_totals_csv_rollup_unmatched_defaults_in_network(client, db):
     assert data["in_network"]["csv_rollup"]["total_sum"] == 20_000
     # In-network spending also counts toward the OON accumulator (see _get_csv_rollup).
     assert data["out_of_network"]["csv_rollup"]["total_sum"] == 20_000
+
+
+def test_totals_multi_claim_oon_submission_no_double_counting(client, db, make_submission, make_claim):
+    sub = make_submission(service_date=date.today(), network_treatment="out_of_network")
+    c1 = make_claim(claim_number="CLM-S1", service_date=date.today(), status="Approved",
+                    deductible=10_000, coinsurance=5_000)
+    c2 = make_claim(claim_number="CLM-S2", service_date=date.today(), status="Approved",
+                    deductible=20_000, coinsurance=15_000)
+    db.add(Match(submission_id=sub.id, anthem_claim_number=c1.claim_number, match_type="manual"))
+    db.add(Match(submission_id=sub.id, anthem_claim_number=c2.claim_number, match_type="manual"))
+    db.commit()
+
+    data = client.get("/api/totals").json()
+    # Both split claims attributed to OON only (not in-network), summed once each.
+    assert data["in_network"]["csv_rollup"]["total_sum"] == 0
+    assert data["out_of_network"]["csv_rollup"]["deductible_sum"] == 30_000
+    assert data["out_of_network"]["csv_rollup"]["coinsurance_sum"] == 20_000
+    assert data["out_of_network"]["csv_rollup"]["total_sum"] == 50_000

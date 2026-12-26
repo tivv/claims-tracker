@@ -3,6 +3,7 @@ from datetime import date, datetime
 from typing import Optional
 
 from app import config
+from app.claim_summary import extract_claims, summarize_claims
 
 
 @dataclass
@@ -17,11 +18,12 @@ def _fmt_ts(dt: datetime) -> str:
     return dt.date().isoformat()
 
 
-def compute_flags(submission, match=None, latest_ingest_at: Optional[datetime] = None) -> list[Alert]:
-    """Compute alert flags for a submission. match is the Match ORM object or None.
+def compute_flags(submission, matches=None, latest_ingest_at: Optional[datetime] = None) -> list[Alert]:
+    """Compute alert flags for a submission across its linked matches.
 
-    latest_ingest_at is the timestamp of the most recent claims ingest (the max
-    last_seen_at across all anthem_claims). When provided, a matched claim whose
+    `matches` may be a sequence of Match ORM objects, a single Match, or None.
+    `latest_ingest_at` is the timestamp of the most recent claims ingest (the max
+    last_seen_at across all anthem_claims). When provided, any matched claim whose
     last_seen_at predates it — i.e. it dropped out of Anthem's latest export — is
     flagged VANISHED.
     """
@@ -31,10 +33,10 @@ def compute_flags(submission, match=None, latest_ingest_at: Optional[datetime] =
     # A resolution isn't permanent — app.resolution reopens it when new flags appear.
     if getattr(submission, "resolved_at", None) or getattr(submission, "superseded_by_id", None):
         return []
-    return compute_raw_flags(submission, match, latest_ingest_at=latest_ingest_at)
+    return compute_raw_flags(submission, matches, latest_ingest_at=latest_ingest_at)
 
 
-def compute_raw_flags(submission, match=None, latest_ingest_at: Optional[datetime] = None) -> list[Alert]:
+def compute_raw_flags(submission, matches=None, latest_ingest_at: Optional[datetime] = None) -> list[Alert]:
     """The flags a submission raises on its merits, ignoring any manual resolution.
 
     Callers wanting the user-visible flags want compute_flags. This variant exists for
@@ -43,8 +45,9 @@ def compute_raw_flags(submission, match=None, latest_ingest_at: Optional[datetim
     """
     alerts: list[Alert] = []
     today = date.today()
+    claims = extract_claims(matches)
 
-    if match is None:
+    if not claims:
         if submission.submitted_date is None:
             alerts.append(Alert("UNSUBMITTED", "info", {}))
             return alerts
@@ -56,52 +59,86 @@ def compute_raw_flags(submission, match=None, latest_ingest_at: Optional[datetim
             }))
         return alerts
 
-    claim = match.anthem_claim
+    summary = summarize_claims(submission, matches)
+    approved = [c for c in claims if c.status == "Approved"]
+    pending = [c for c in claims if c.status == "Pending"]
+    denied = [c for c in claims if c.status == "Denied"]
+    missing_info = [c for c in claims if c.status == "Missing Info"]
 
-    if latest_ingest_at is not None and claim.last_seen_at < latest_ingest_at:
-        alerts.append(Alert("VANISHED", "red", {
-            "last_seen_at": _fmt_ts(claim.last_seen_at),
-            "latest_ingest_at": _fmt_ts(latest_ingest_at),
-        }))
+    if latest_ingest_at is not None:
+        vanished = [c for c in claims if c.last_seen_at < latest_ingest_at]
+        if vanished:
+            earliest_seen = min(c.last_seen_at for c in vanished)
+            alerts.append(Alert("VANISHED", "red", {
+                "last_seen_at": _fmt_ts(earliest_seen),
+                "latest_ingest_at": _fmt_ts(latest_ingest_at),
+                "claim_numbers": [c.claim_number for c in vanished],
+            }))
 
-    if (claim.status == "Pending"
-            and claim.received_date is not None
-            and (today - claim.received_date).days > config.STALE_PENDING_DAYS):
+    stale_pending = [
+        c for c in pending
+        if c.received_date is not None and (today - c.received_date).days > config.STALE_PENDING_DAYS
+    ]
+    if stale_pending:
+        oldest = min(stale_pending, key=lambda c: c.received_date)
         alerts.append(Alert("STALE_PENDING", "yellow", {
-            "received_date": str(claim.received_date),
-            "days_pending": (today - claim.received_date).days,
+            "received_date": str(oldest.received_date),
+            "days_pending": (today - oldest.received_date).days,
+            "claim_numbers": [c.claim_number for c in stale_pending],
         }))
 
-    if claim.status == "Denied":
-        alerts.append(Alert("DENIED", "red", {}))
+    # If Approved claims already cover the submission's billed amount, co-linked
+    # Denied or Missing Info claims are superseded reprocessing history and do
+    # not raise alerts. Partial split denials still fire.
+    if denied and not summary.billed_covered:
+        alerts.append(Alert("DENIED", "red", {
+            "claim_numbers": [c.claim_number for c in denied],
+            "partial": len(approved) > 0,
+        }))
 
     # "Missing Info" is Anthem refusing the claim for missing/invalid data; the
     # fix is to file a new one, so the flag names the action, not the status.
-    if claim.status == "Missing Info":
-        alerts.append(Alert("NEEDS_REFILE", "red", {}))
+    if missing_info and not summary.billed_covered:
+        alerts.append(Alert("NEEDS_REFILE", "red", {
+            "claim_numbers": [c.claim_number for c in missing_info],
+            "partial": len(approved) > 0,
+        }))
 
-    if claim.status == "Approved":
+    if approved:
         expected = submission.expected_reimbursement
-        underpaid_by = expected - claim.plan_paid
         threshold = max(config.UNDERPAID_MIN_CENTS, int(expected * config.UNDERPAID_PCT))
-        if underpaid_by > threshold:
-            alerts.append(Alert("UNDERPAID", "yellow", {
-                "expected_cents": expected,
-                "plan_paid_cents": claim.plan_paid,
-                "diff_cents": underpaid_by,
-            }))
 
-        overpaid_by = claim.plan_paid - expected
+        # OVERPAID fires immediately even if another linked claim is Pending,
+        # since total paid can only increase further.
+        overpaid_by = summary.plan_paid - expected
         if overpaid_by > threshold:
             alerts.append(Alert("OVERPAID", "info", {
                 "expected_cents": expected,
-                "plan_paid_cents": claim.plan_paid,
+                "plan_paid_cents": summary.plan_paid,
                 "diff_cents": overpaid_by,
             }))
 
-        if claim.plan_paid == 0 and claim.your_cost > 0 and submission.expected_reimbursement > 0:
-            alerts.append(Alert("APPROVED_ZERO_PAID", "info", {
-                "your_cost_cents": claim.your_cost,
-            }))
+        # Hold shortfall and billed-mismatch checks while any linked claim is still Pending.
+        if not pending:
+            underpaid_by = expected - summary.plan_paid
+            if underpaid_by > threshold:
+                alerts.append(Alert("UNDERPAID", "yellow", {
+                    "expected_cents": expected,
+                    "plan_paid_cents": summary.plan_paid,
+                    "diff_cents": underpaid_by,
+                }))
+
+            if summary.plan_paid == 0 and summary.your_cost > 0 and expected > 0:
+                alerts.append(Alert("APPROVED_ZERO_PAID", "info", {
+                    "your_cost_cents": summary.your_cost,
+                }))
+
+            billed_diff = summary.billed - submission.amount_billed
+            if abs(billed_diff) > config.BILLED_MISMATCH_TOLERANCE_CENTS:
+                alerts.append(Alert("BILLED_MISMATCH", "yellow", {
+                    "submitted_billed_cents": submission.amount_billed,
+                    "approved_billed_cents": summary.billed,
+                    "diff_cents": billed_diff,
+                }))
 
     return alerts

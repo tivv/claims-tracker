@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import plan_year_dates
 from app.database import get_db
@@ -36,6 +36,7 @@ def _to_response(claim: AnthemClaim) -> AnthemClaimResponse:
         first_seen_at=claim.first_seen_at,
         last_seen_at=claim.last_seen_at,
         is_matched=claim.match is not None,
+        matched_submission_id=claim.match.submission_id if claim.match else None,
     )
 
 
@@ -51,10 +52,12 @@ def list_anthem_claims(
         year = date.today().year
     start, end = plan_year_dates(year)
     claims = db.scalars(
-        select(AnthemClaim).where(
+        select(AnthemClaim)
+        .where(
             AnthemClaim.service_date >= start,
             AnthemClaim.service_date <= end,
         )
+        .options(selectinload(AnthemClaim.match))
     ).all()
     results = [_to_response(c) for c in claims]
 
@@ -72,7 +75,11 @@ def list_anthem_claims(
 
 @router.get("/anthem-claims/{claim_number}", response_model=AnthemClaimResponse)
 def get_anthem_claim(claim_number: str, db: Session = Depends(get_db)):
-    claim = db.get(AnthemClaim, claim_number)
+    claim = db.scalars(
+        select(AnthemClaim)
+        .where(AnthemClaim.claim_number == claim_number)
+        .options(selectinload(AnthemClaim.match))
+    ).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
     return _to_response(claim)

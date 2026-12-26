@@ -1,5 +1,5 @@
 import type {
-  AnthemClaimResponse, AnthropicKeyStatus, AutomationStatus, ClaimFilingStatus,
+  AnthemClaimResponse, AnthropicKeyStatus, AutomationStatus, CandidateClaim, ClaimFilingStatus,
   DashboardResponse,
   EscalationDraft, EscalationStatus, ExtractionResult, IngestSummary, MatchSuggestion,
   PlanConfig, ProviderAliasResponse, SubmissionCreate, SubmissionResponse, TotalsResponse,
@@ -58,6 +58,13 @@ export const api = {
       fd.append('file', file)
       return req<ExtractionResult>('/submissions/extract', { method: 'POST', body: fd })
     },
+    candidateClaims: (id: string, params?: { all_dates?: boolean; q?: string }) => {
+      const qs = new URLSearchParams()
+      if (params?.all_dates) qs.set('all_dates', 'true')
+      if (params?.q) qs.set('q', params.q)
+      const suffix = qs.toString() ? `?${qs.toString()}` : ''
+      return req<CandidateClaim[]>(`/submissions/${id}/candidate-claims${suffix}`)
+    },
   },
   anthemClaims: {
     list: (params?: Record<string, string>) => {
@@ -74,6 +81,18 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ submission_id, anthem_claim_number, match_type }),
       }),
+    createBatch: (
+      submission_id: string,
+      anthem_claim_numbers: string[],
+      match_type: 'confirmed' | 'manual',
+    ) =>
+      req<{ submission_id: string; anthem_claim_numbers: string[] }>('/matches/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ submission_id, anthem_claim_numbers, match_type }),
+      }),
+    deleteOne: (submissionId: string, claimNumber: string) =>
+      req<void>(`/matches/${submissionId}/${encodeURIComponent(claimNumber)}`, { method: 'DELETE' }),
     delete: (submissionId: string) =>
       req<void>(`/matches/${submissionId}`, { method: 'DELETE' }),
   },

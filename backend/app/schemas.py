@@ -10,6 +10,7 @@ class SubmissionCreate(BaseModel):
     member_name: str
     provider_name: str
     service_date: date
+    service_date_end: Optional[date] = None
     amount_billed: int
     expected_reimbursement: int
     network_treatment: Literal["in_network_exception", "out_of_network"]
@@ -22,6 +23,7 @@ class SubmissionUpdate(BaseModel):
     member_name: Optional[str] = None
     provider_name: Optional[str] = None
     service_date: Optional[date] = None
+    service_date_end: Optional[date] = None
     amount_billed: Optional[int] = None
     expected_reimbursement: Optional[int] = None
     network_treatment: Optional[Literal["in_network_exception", "out_of_network"]] = None
@@ -50,11 +52,55 @@ class SupersedeRequest(BaseModel):
     superseded_by_id: str
 
 
+class MatchedClaimOut(BaseModel):
+    claim_number: str
+    claim_type: str
+    patient_name: str
+    service_date: date
+    received_date: Optional[date]
+    processed_date: Optional[date]
+    status: str
+    provider_name: str
+    billed: int
+    plan_discount: int
+    allowed: int
+    plan_paid: int
+    additional_savings: int
+    deductible: int
+    coinsurance: int
+    copay: int
+    not_covered: int
+    your_cost: int
+    last_seen_at: datetime
+    match_type: str
+    matched_at: datetime
+
+
+class AnthemTotalsOut(BaseModel):
+    claim_count: int
+    approved_count: int
+    pending_count: int
+    denied_count: int
+    missing_info_count: int
+    billed: int
+    plan_discount: int
+    allowed: int
+    plan_paid: int
+    additional_savings: int
+    deductible: int
+    coinsurance: int
+    copay: int
+    not_covered: int
+    your_cost: int
+    all_billed: int
+
+
 class SubmissionResponse(BaseModel):
     id: str
     member_name: str
     provider_name: str
     service_date: date
+    service_date_end: Optional[date] = None
     amount_billed: int
     expected_reimbursement: int
     network_treatment: str
@@ -66,7 +112,9 @@ class SubmissionResponse(BaseModel):
     resolved_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
-    anthem_claim_number: Optional[str] = None
+    matched_claims: list[MatchedClaimOut] = []
+    anthem_totals: Optional[AnthemTotalsOut] = None
+    anthem_claim_count: int = 0
     anthem_claim_status: Optional[str] = None
     anthem_plan_paid: Optional[int] = None
     superseded_by: Optional[SubmissionRef] = None
@@ -80,6 +128,7 @@ class ExtractionResult(BaseModel):
     member_name: Optional[str] = None
     provider_name: Optional[str] = None
     first_service_date: Optional[date] = None
+    last_service_date: Optional[date] = None
     amount_billed_cents: Optional[int] = None
 
 
@@ -127,6 +176,11 @@ class AnthemClaimResponse(BaseModel):
     first_seen_at: datetime
     last_seen_at: datetime
     is_matched: bool = False
+    matched_submission_id: Optional[str] = None
+
+
+class CandidateClaimOut(AnthemClaimResponse):
+    match_hint: Optional[str] = None
 
 
 # ── Matches ──────────────────────────────────────────────────────────────────
@@ -137,9 +191,16 @@ class MatchCreate(BaseModel):
     match_type: Literal["auto", "confirmed", "manual"]
 
 
+class MatchBatchCreate(BaseModel):
+    submission_id: str
+    anthem_claim_numbers: list[str]
+    match_type: Literal["confirmed", "manual"]
+
+
 class MatchSuggestion(BaseModel):
     submission: SubmissionResponse
     candidates: list[AnthemClaimResponse]
+    recommended_claim_numbers: list[str] = []
 
 
 # ── Ingest ───────────────────────────────────────────────────────────────────
@@ -171,6 +232,7 @@ class DashboardCounts(BaseModel):
     denied: int = 0
     needs_refile: int = 0
     underpaid: int = 0
+    billed_mismatch: int = 0
     overpaid: int = 0
     unsubmitted: int = 0
     vanished: int = 0

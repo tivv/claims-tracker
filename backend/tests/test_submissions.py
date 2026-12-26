@@ -27,7 +27,9 @@ def test_create_submission(client: TestClient):
     data = resp.json()
     assert data["member_name"] == "Alex Carter"
     assert data["flags"] == []
-    assert data["anthem_claim_number"] is None
+    assert data["matched_claims"] == []
+    assert data["anthem_claim_count"] == 0
+    assert data["anthem_totals"] is None
 
 
 def test_list_submissions(client: TestClient):
@@ -241,3 +243,57 @@ def test_extract_returns_not_configured_without_key(client, monkeypatch):
     )
     assert resp.status_code == 200
     assert resp.json()["configured"] is False
+
+
+def test_submission_service_date_end_create_update_and_validation(client: TestClient):
+    # Invalid range rejected
+    bad = client.post(BASE, json={
+        **SUBMISSION_BODY, "service_date": "2026-01-20", "service_date_end": "2026-01-10",
+    })
+    assert bad.status_code == 422
+
+    # Valid range stored
+    created = client.post(BASE, json={
+        **SUBMISSION_BODY, "service_date": "2026-01-10", "service_date_end": "2026-01-31",
+    })
+    assert created.status_code == 201
+    sub = created.json()
+    assert sub["service_date_end"] == "2026-01-31"
+
+    # Explicit null clears service_date_end
+    cleared = client.patch(f"{BASE}/{sub['id']}", json={"service_date_end": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["service_date_end"] is None
+
+
+def test_candidate_claims_ranking_and_date_offset(client: TestClient, db, make_claim):
+    # Mirrors Example 1 (same received_date) + Example 6 (date-offset lab claim like Genova)
+    sub = client.post(BASE, json={
+        **SUBMISSION_BODY,
+        "member_name": "Alex Carter",
+        "provider_name": "Genova Diagnostics",
+        "service_date": "2026-03-22",
+        "amount_billed": 39_900,
+        "expected_reimbursement": 39_900,
+    }).json()
+
+    make_claim(
+        claim_number="CLM-OFFSET", patient_name="Alex", provider_name="Genova Diagnostics",
+        service_date=date(2026, 4, 3), status="Approved", billed=39_900, plan_paid=0,
+    )
+    make_claim(
+        claim_number="CLM-OTHER-PATIENT", patient_name="Jordan", provider_name="Genova Diagnostics",
+        service_date=date(2026, 3, 22), status="Approved", billed=39_900, plan_paid=0,
+    )
+    make_claim(
+        claim_number="CLM-UNRELATED", patient_name="Alex", provider_name="Other Clinic",
+        service_date=date(2026, 3, 25), status="Approved", billed=10_000, plan_paid=10_000,
+    )
+
+    resp = client.get(f"{BASE}/{sub['id']}/candidate-claims")
+    assert resp.status_code == 200
+    items = resp.json()
+    # Different patient excluded; same-provider offset claim ranked above unrelated clinic
+    assert [i["claim_number"] for i in items] == ["CLM-OFFSET", "CLM-UNRELATED"]
+    assert items[0]["match_hint"] == "Same provider"
+    assert items[1]["match_hint"] is None

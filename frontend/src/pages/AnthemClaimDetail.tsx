@@ -54,7 +54,21 @@ export default function AnthemClaimDetail() {
           <Row label="Service Date" value={formatDate(claim.service_date)} />
           <Row label="Received Date" value={formatDate(claim.received_date)} />
           <Row label="Processed Date" value={formatDate(claim.processed_date)} />
-          <Row label="Matched" value={claim.is_matched ? <span className="text-green-600">Yes</span> : <span className="text-gray-400">No</span>} />
+          <Row
+            label="Matched"
+            value={
+              claim.matched_submission_id ? (
+                <Link
+                  to={`/submissions/${claim.matched_submission_id}`}
+                  className="text-blue-600 hover:underline"
+                >
+                  View Submission →
+                </Link>
+              ) : (
+                <span className="text-gray-400">No</span>
+              )
+            }
+          />
         </div>
 
         <div className="bg-white border rounded-lg p-4 shadow-sm">

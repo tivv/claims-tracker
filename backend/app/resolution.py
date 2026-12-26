@@ -38,12 +38,12 @@ def reopen_resolved(db: Session) -> list[str]:
     resolved = db.scalars(
         select(Submission)
         .where(Submission.resolved_at.is_not(None))
-        .options(selectinload(Submission.match).selectinload(Match.anthem_claim))
+        .options(selectinload(Submission.matches).selectinload(Match.anthem_claim))
     ).all()
 
     reopened: list[str] = []
     for sub in resolved:
-        flags = compute_raw_flags(sub, sub.match, latest_ingest_at=latest_ingest)
+        flags = compute_raw_flags(sub, sub.matches, latest_ingest_at=latest_ingest)
         if {f.flag for f in flags} - parse_snapshot(sub.resolved_flags):
             sub.resolved_at = None
             sub.resolved_flags = None

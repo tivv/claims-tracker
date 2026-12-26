@@ -18,15 +18,15 @@ def escalate_draft(id: str, db: Session = Depends(get_db)):
     sub = db.scalars(
         select(Submission)
         .where(Submission.id == id)
-        .options(selectinload(Submission.match).selectinload(Match.anthem_claim))
+        .options(selectinload(Submission.matches).selectinload(Match.anthem_claim))
     ).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
-    flags = compute_flags(sub, sub.match, latest_ingest_at=latest_ingest_at(db))
-    claim_number = sub.match.anthem_claim_number if sub.match else None
-    claim = sub.match.anthem_claim if sub.match else None
+    flags = compute_flags(sub, sub.matches, latest_ingest_at=latest_ingest_at(db))
+    claims = [m.anthem_claim for m in sub.matches if m.anthem_claim is not None]
+    claims.sort(key=lambda c: (c.service_date, c.claim_number))
     return EscalationDraft(
-        message=build_escalation_message(sub, flags, claim_number=claim_number, claim=claim)
+        message=build_escalation_message(sub, flags, claims=claims)
     )
 
 

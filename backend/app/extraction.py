@@ -22,9 +22,10 @@ _SCHEMA = {
         "member_name": {"type": "string", "description": "Patient or member full name in First Last order (not Last, First); empty string if not found"},
         "provider_name": {"type": "string", "description": "Provider, practice, or facility name; empty string if not found"},
         "first_service_date": {"type": "string", "description": "Earliest date of service if several appear, ISO YYYY-MM-DD preferred; empty string if not found"},
+        "last_service_date": {"type": "string", "description": "Latest date of service if several distinct dates appear, ISO YYYY-MM-DD preferred; empty string if only one date or not found"},
         "amount_billed": {"type": "string", "description": "Total amount billed including the dollar sign, e.g. \"$570.00\"; empty string if not found"},
     },
-    "required": ["member_name", "provider_name", "first_service_date", "amount_billed"],
+    "required": ["member_name", "provider_name", "first_service_date", "last_service_date", "amount_billed"],
     "additionalProperties": False,
 }
 
@@ -34,16 +35,17 @@ _GEMINI_SCHEMA = {
         "member_name": {"type": "STRING", "description": "Patient or member full name in First Last order (not Last, First); empty string if not found"},
         "provider_name": {"type": "STRING", "description": "Provider, practice, or facility name; empty string if not found"},
         "first_service_date": {"type": "STRING", "description": "Earliest date of service if several appear, ISO YYYY-MM-DD preferred; empty string if not found"},
+        "last_service_date": {"type": "STRING", "description": "Latest date of service if several distinct dates appear, ISO YYYY-MM-DD preferred; empty string if only one date or not found"},
         "amount_billed": {"type": "STRING", "description": "Total amount billed including the dollar sign, e.g. \"$570.00\"; empty string if not found"},
     },
-    "required": ["member_name", "provider_name", "first_service_date", "amount_billed"],
+    "required": ["member_name", "provider_name", "first_service_date", "last_service_date", "amount_billed"],
 }
 
 _PROMPT = (
     "This is a medical claim or superbill PDF. Extract the member name, the provider "
-    "name, the earliest date of service (if several are listed), and the total amount "
-    "billed, and return them in the required JSON format. If a field cannot be "
-    "determined, use an empty string."
+    "name, the earliest date of service, the latest date of service (if several distinct "
+    "dates are listed, otherwise empty string), and the total amount billed, and return "
+    "them in the required JSON format. If a field cannot be determined, use an empty string."
 )
 
 
@@ -219,10 +221,19 @@ def extract_submission_fields(pdf_bytes: bytes) -> ExtractionResult:
 
     billed_raw = _clean(data.get("amount_billed"))
     date_raw = _clean(data.get("first_service_date"))
+    last_date_raw = _clean(data.get("last_service_date"))
     try:
         service_date = _parse_date(date_raw) if date_raw else None
     except ValueError:
         service_date = None
+
+    try:
+        last_service_date = _parse_date(last_date_raw) if last_date_raw else None
+    except ValueError:
+        last_service_date = None
+
+    if service_date is not None and last_service_date is not None and last_service_date <= service_date:
+        last_service_date = None
 
     try:
         amount_cents = _parse_money(billed_raw) if billed_raw else None
@@ -234,6 +245,7 @@ def extract_submission_fields(pdf_bytes: bytes) -> ExtractionResult:
         member_name=_clean(data.get("member_name")),
         provider_name=_clean(data.get("provider_name")),
         first_service_date=service_date,
+        last_service_date=last_service_date,
         amount_billed_cents=amount_cents,
     )
 

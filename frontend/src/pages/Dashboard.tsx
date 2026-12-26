@@ -26,6 +26,7 @@ export default function Dashboard() {
     { flag: 'NEEDS_REFILE', label: 'Needs Re-file', count: counts.needs_refile, color: 'bg-red-100 text-red-700 border-red-200' },
     { flag: 'STALE_PENDING', label: 'Stale Pending', count: counts.stale_pending, color: 'bg-amber-100 text-amber-700 border-amber-200' },
     { flag: 'UNDERPAID', label: 'Underpaid', count: counts.underpaid, color: 'bg-amber-100 text-amber-700 border-amber-200' },
+    { flag: 'BILLED_MISMATCH', label: 'Billed Mismatch', count: counts.billed_mismatch, color: 'bg-amber-100 text-amber-700 border-amber-200' },
     { flag: 'OVERPAID', label: 'Overpaid', count: counts.overpaid, color: 'bg-blue-100 text-blue-700 border-blue-200' },
     { flag: 'UNSUBMITTED', label: 'Unsubmitted', count: counts.unsubmitted, color: 'bg-blue-100 text-blue-700 border-blue-200' },
   ]

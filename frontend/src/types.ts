@@ -11,11 +11,58 @@ export interface SubmissionRef {
   submitted_date: string | null
 }
 
+export type ClaimStatus = 'Pending' | 'Approved' | 'Denied' | 'Missing Info'
+export type AggregateClaimStatus = ClaimStatus | 'Partial'
+
+export interface MatchedClaim {
+  claim_number: string
+  claim_type: string
+  patient_name: string
+  service_date: string
+  received_date: string | null
+  processed_date: string | null
+  status: ClaimStatus
+  provider_name: string
+  billed: number
+  plan_discount: number
+  allowed: number
+  plan_paid: number
+  additional_savings: number
+  deductible: number
+  coinsurance: number
+  copay: number
+  not_covered: number
+  your_cost: number
+  last_seen_at: string
+  match_type: string
+  matched_at: string
+}
+
+export interface AnthemTotals {
+  claim_count: number
+  approved_count: number
+  pending_count: number
+  denied_count: number
+  missing_info_count: number
+  billed: number
+  plan_discount: number
+  allowed: number
+  plan_paid: number
+  additional_savings: number
+  deductible: number
+  coinsurance: number
+  copay: number
+  not_covered: number
+  your_cost: number
+  all_billed: number
+}
+
 export interface SubmissionResponse {
   id: string
   member_name: string
   provider_name: string
   service_date: string
+  service_date_end: string | null
   amount_billed: number
   expected_reimbursement: number
   network_treatment: 'in_network_exception' | 'out_of_network'
@@ -27,8 +74,10 @@ export interface SubmissionResponse {
   resolved_at: string | null
   created_at: string
   updated_at: string
-  anthem_claim_number: string | null
-  anthem_claim_status: 'Pending' | 'Approved' | 'Denied' | 'Missing Info' | null
+  matched_claims: MatchedClaim[]
+  anthem_totals: AnthemTotals | null
+  anthem_claim_count: number
+  anthem_claim_status: AggregateClaimStatus | null
   anthem_plan_paid: number | null
   superseded_by: SubmissionRef | null
   supersedes: SubmissionRef[]
@@ -39,6 +88,7 @@ export interface SubmissionCreate {
   member_name: string
   provider_name: string
   service_date: string
+  service_date_end?: string | null
   amount_billed: number
   expected_reimbursement: number
   network_treatment: 'in_network_exception' | 'out_of_network'
@@ -69,11 +119,17 @@ export interface AnthemClaimResponse {
   first_seen_at: string
   last_seen_at: string
   is_matched: boolean
+  matched_submission_id: string | null
+}
+
+export interface CandidateClaim extends AnthemClaimResponse {
+  match_hint: string | null
 }
 
 export interface MatchSuggestion {
   submission: SubmissionResponse
   candidates: AnthemClaimResponse[]
+  recommended_claim_numbers: string[]
 }
 
 export interface IngestSummary {
@@ -89,6 +145,7 @@ export interface DashboardCounts {
   denied: number
   needs_refile: number
   underpaid: number
+  billed_mismatch: number
   overpaid: number
   unsubmitted: number
   vanished: number
@@ -202,6 +259,7 @@ export interface ExtractionResult {
   member_name: string | null
   provider_name: string | null
   first_service_date: string | null
+  last_service_date: string | null
   amount_billed_cents: number | null
 }
 

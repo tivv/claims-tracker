@@ -51,15 +51,15 @@ def test_create_anthem_claim(db: Session):
 
 def test_create_match(db: Session, make_submission, make_claim):
     s = make_submission()
-    c = make_claim()
-    m = Match(
-        submission_id=s.id,
-        anthem_claim_number=c.claim_number,
-        match_type="auto",
-    )
-    db.add(m)
+    c1 = make_claim(claim_number="CLM-001")
+    c2 = make_claim(claim_number="CLM-002")
+    db.add(Match(submission_id=s.id, anthem_claim_number=c1.claim_number, match_type="auto"))
+    db.add(Match(submission_id=s.id, anthem_claim_number=c2.claim_number, match_type="manual"))
     db.commit()
-    assert db.get(Match, s.id) is not None
+    assert db.get(Match, c1.claim_number) is not None
+    assert db.get(Match, c2.claim_number) is not None
+    db.refresh(s)
+    assert len(s.matches) == 2
 
 
 def test_create_provider_alias(db: Session):

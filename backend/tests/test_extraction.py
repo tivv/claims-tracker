@@ -255,3 +255,35 @@ def test_extract_service_lines_splits_suffix_and_builds_modifier_candidates(monk
     assert res.lines[1].modifier_candidates == ["GP", ""]
     assert res.lines[2].service_location == "02"
     assert res.lines[2].modifier_candidates == [""]
+
+
+def test_extracts_last_service_date_for_multi_date_superbill(monkeypatch):
+    _clear_all_keys(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    client = _fake_client({
+        "member_name": "Jordan Rivera",
+        "provider_name": "Bluebird Speech",
+        "first_service_date": "2026-01-10",
+        "last_service_date": "2026-01-31",
+        "amount_billed": "$4,805.00",
+    })
+    monkeypatch.setattr(extraction.anthropic, "Anthropic", lambda *a, **k: client)
+    result = extraction.extract_submission_fields(b"%PDF-1.4 fake")
+    assert result.first_service_date == date(2026, 1, 10)
+    assert result.last_service_date == date(2026, 1, 31)
+
+
+def test_same_last_service_date_normalized_to_none(monkeypatch):
+    _clear_all_keys(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    client = _fake_client({
+        "member_name": "Jordan Rivera",
+        "provider_name": "Bluebird Speech",
+        "first_service_date": "2026-01-10",
+        "last_service_date": "2026-01-10",
+        "amount_billed": "$570.00",
+    })
+    monkeypatch.setattr(extraction.anthropic, "Anthropic", lambda *a, **k: client)
+    result = extraction.extract_submission_fields(b"%PDF-1.4 fake")
+    assert result.first_service_date == date(2026, 1, 10)
+    assert result.last_service_date is None

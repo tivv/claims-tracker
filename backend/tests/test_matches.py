@@ -112,3 +112,77 @@ def test_suggestion_full_name_submission_matches_first_name_claim(client, db):
     assert len(body) == 1
     assert body[0]["submission"]["id"] == sub["id"]
     assert [c["claim_number"] for c in body[0]["candidates"]] == ["CLM-JORDAN"]
+
+
+def test_multiple_claims_linked_to_one_submission(client, db):
+    sub = _create_submission(client)
+    _add_claim(db, "CLM-001")
+    _add_claim(db, "CLM-002")
+    r1 = client.post("/api/matches", json={
+        "submission_id": sub["id"], "anthem_claim_number": "CLM-001", "match_type": "manual",
+    })
+    r2 = client.post("/api/matches", json={
+        "submission_id": sub["id"], "anthem_claim_number": "CLM-002", "match_type": "manual",
+    })
+    assert r1.status_code == 201
+    assert r2.status_code == 201
+
+    fetched = client.get(f"/api/submissions/{sub['id']}").json()
+    assert fetched["anthem_claim_count"] == 2
+    assert {c["claim_number"] for c in fetched["matched_claims"]} == {"CLM-001", "CLM-002"}
+
+
+def test_batch_match_links_all_and_deduplicates_aliases(client, db):
+    sub = client.post("/api/submissions", json={
+        **SUBMISSION_BODY, "provider_name": "Bluebird Speech",
+    }).json()
+    for num in ("CLM-B1", "CLM-B2"):
+        db.add(AnthemClaim(
+            claim_number=num, claim_type="Medical", patient_name="Alex",
+            service_date=date(2026, 4, 28), status="Approved",
+            provider_name="Patient View Only",
+            billed=120_000, plan_discount=0, allowed=120_000,
+            plan_paid=90_000, additional_savings=0, deductible=0,
+            coinsurance=30_000, copay=0, not_covered=0, your_cost=30_000,
+        ))
+    db.commit()
+
+    resp = client.post("/api/matches/batch", json={
+        "submission_id": sub["id"],
+        "anthem_claim_numbers": ["CLM-B1", "CLM-B2", "CLM-B1"],
+        "match_type": "confirmed",
+    })
+    assert resp.status_code == 201
+    assert resp.json()["anthem_claim_numbers"] == ["CLM-B1", "CLM-B2"]
+
+    fetched = client.get(f"/api/submissions/{sub['id']}").json()
+    assert fetched["anthem_claim_count"] == 2
+    assert fetched["anthem_plan_paid"] == 180_000
+    assert fetched["anthem_totals"]["billed"] == 240_000
+    assert fetched["anthem_totals"]["coinsurance"] == 60_000
+    assert fetched["flags"] == []
+
+    # Provider alias learned once without unique-constraint collision
+    aliases = client.get("/api/providers/aliases").json()
+    assert len(aliases) == 1
+    assert aliases[0]["canonical_name"] == "bluebird speech"
+    assert aliases[0]["anthem_name"] == "patient view only"
+
+
+def test_delete_single_match_preserves_other_linked_claims(client, db):
+    sub = _create_submission(client)
+    _add_claim(db, "CLM-001")
+    _add_claim(db, "CLM-002")
+    client.post("/api/matches/batch", json={
+        "submission_id": sub["id"],
+        "anthem_claim_numbers": ["CLM-001", "CLM-002"],
+        "match_type": "manual",
+    })
+    resp = client.delete(f"/api/matches/{sub['id']}/CLM-001")
+    assert resp.status_code == 204
+
+    fetched = client.get(f"/api/submissions/{sub['id']}").json()
+    assert [c["claim_number"] for c in fetched["matched_claims"]] == ["CLM-002"]
+
+    # Deleting a non-linked claim returns 404
+    assert client.delete(f"/api/matches/{sub['id']}/CLM-001").status_code == 404

@@ -20,6 +20,7 @@ class Submission(Base):
     member_name: Mapped[str] = mapped_column(String, nullable=False)
     provider_name: Mapped[str] = mapped_column(String, nullable=False)
     service_date: Mapped[date] = mapped_column(Date, nullable=False)
+    service_date_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     amount_billed: Mapped[int] = mapped_column(Integer, nullable=False)
     expected_reimbursement: Mapped[int] = mapped_column(Integer, nullable=False)
     network_treatment: Mapped[str] = mapped_column(
@@ -45,7 +46,9 @@ class Submission(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now())
 
-    match: Mapped[Optional["Match"]] = relationship("Match", back_populates="submission", uselist=False)
+    matches: Mapped[list["Match"]] = relationship(
+        "Match", back_populates="submission", cascade="all, delete-orphan"
+    )
     # Self-referential: the submission that replaces this one. `supersedes` (backref)
     # is the reverse — the submissions this one replaces.
     superseded_by: Mapped[Optional["Submission"]] = relationship(
@@ -89,11 +92,11 @@ class AnthemClaim(Base):
 class Match(Base):
     __tablename__ = "matches"
 
-    submission_id: Mapped[str] = mapped_column(
-        String, ForeignKey("submissions.id"), primary_key=True
-    )
     anthem_claim_number: Mapped[str] = mapped_column(
-        String, ForeignKey("anthem_claims.claim_number"), nullable=False, unique=True
+        String, ForeignKey("anthem_claims.claim_number"), primary_key=True
+    )
+    submission_id: Mapped[str] = mapped_column(
+        String, ForeignKey("submissions.id"), nullable=False, index=True
     )
     match_type: Mapped[str] = mapped_column(
         SAEnum("auto", "confirmed", "manual", name="match_type"),
@@ -102,7 +105,7 @@ class Match(Base):
     matched_at: Mapped[datetime] = mapped_column(DateTime, default=func.now())
     confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
-    submission: Mapped["Submission"] = relationship("Submission", back_populates="match")
+    submission: Mapped["Submission"] = relationship("Submission", back_populates="matches")
     anthem_claim: Mapped["AnthemClaim"] = relationship("AnthemClaim", back_populates="match")
 
 

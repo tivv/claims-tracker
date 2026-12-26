@@ -31,7 +31,7 @@ def get_dashboard(year: Optional[int] = None, db: Session = Depends(get_db)):
     latest_ingest = latest_ingest_at(db)
 
     for sub in submissions:
-        flags = compute_flags(sub, sub.match, latest_ingest_at=latest_ingest)
+        flags = compute_flags(sub, sub.matches, latest_ingest_at=latest_ingest)
         for flag in flags:
             alerts.append(DashboardAlert(
                 submission_id=sub.id,
@@ -49,6 +49,8 @@ def get_dashboard(year: Optional[int] = None, db: Session = Depends(get_db)):
                 counts.needs_refile += 1
             elif flag.flag == "UNDERPAID":
                 counts.underpaid += 1
+            elif flag.flag == "BILLED_MISMATCH":
+                counts.billed_mismatch += 1
             elif flag.flag == "OVERPAID":
                 counts.overpaid += 1
             elif flag.flag == "VANISHED":

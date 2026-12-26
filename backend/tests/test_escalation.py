@@ -164,3 +164,38 @@ def test_submission_date_omitted_when_never_submitted(make_submission):
     msg = build_escalation_message(sub, [])
     assert "I submitted this claim on" not in msg
     assert msg.strip()
+
+
+def test_multiple_claims_and_date_range_formatting(make_submission, make_claim):
+    sub = make_submission(
+        service_date=date(2026, 1, 10),
+        service_date_end=date(2026, 1, 31),
+        amount_billed=60_000,
+        expected_reimbursement=42_000,
+    )
+    c1 = make_claim(claim_number="CLM-1", status="Approved", billed=30_000, plan_paid=10_000)
+    c2 = make_claim(claim_number="CLM-2", status="Approved", billed=30_000, plan_paid=10_000)
+    msg = build_escalation_message(
+        sub,
+        [Alert("UNDERPAID", "yellow", {"expected_cents": 42_000, "plan_paid_cents": 20_000, "diff_cents": 22_000})],
+        claims=[c1, c2],
+    )
+    assert "January 10, 2026 – January 31, 2026" in msg
+    assert "Anthem claims #CLM-1, #CLM-2" in msg
+    assert "$200.00" in msg
+    assert "$420.00" in msg
+
+
+def test_billed_mismatch_template(make_submission, make_claim):
+    sub = make_submission(amount_billed=60_000, expected_reimbursement=0)
+    c1 = make_claim(claim_number="CLM-1", status="Approved", billed=30_000, plan_paid=0)
+    msg = build_escalation_message(
+        sub,
+        [Alert("BILLED_MISMATCH", "yellow", {
+            "submitted_billed_cents": 60_000, "approved_billed_cents": 30_000, "diff_cents": -30_000,
+        })],
+        claims=[c1],
+    )
+    assert "$600.00" in msg
+    assert "$300.00" in msg
+    assert "Anthem claim #CLM-1" in msg
