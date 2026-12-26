@@ -5,6 +5,7 @@ import { api } from '../api'
 import AlertBadge from '../components/Alert'
 import LinkClaimsModal from '../components/LinkClaimsModal'
 import Modal from '../components/Modal'
+import { SubmissionModal } from './Submissions'
 import { formatCents, formatDate, formatDateRange, maskName, statusBadgeClass, statusBreakdown } from '../utils'
 import { useRedact } from '../context/RedactContext'
 import { useYear } from '../context/YearContext'
@@ -28,6 +29,7 @@ export default function SubmissionDetail() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
+  const [editingSubmission, setEditingSubmission] = useState(false)
   const [notes, setNotes] = useState('')
   const [deprecating, setDeprecating] = useState(false)
   const [linking, setLinking] = useState(false)
@@ -95,6 +97,8 @@ export default function SubmissionDetail() {
           {sub.provider_name} — {formatDateRange(sub.service_date, sub.service_date_end)}
         </h1>
         <div className="flex gap-2">
+          <button onClick={() => setEditingSubmission(true)}
+            className="px-3 py-1.5 text-sm border border-gray-300 rounded hover:bg-gray-50">Edit</button>
           {!sub.resolved_at && !sub.superseded_by && (
             <>
               <button onClick={() => resolveMutation.mutate()} disabled={resolveMutation.isPending}
@@ -334,6 +338,9 @@ export default function SubmissionDetail() {
         </div>
       </div>
 
+      {editingSubmission && (
+        <SubmissionModal initial={sub} onClose={() => setEditingSubmission(false)} />
+      )}
       {linking && (
         <LinkClaimsModal submission={sub} onClose={() => setLinking(false)} />
       )}

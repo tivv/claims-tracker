@@ -10,7 +10,7 @@ import FileWithAnthemModal from '../components/FileWithAnthemModal'
 import AlertBadge from '../components/Alert'
 import RedactedName from '../components/RedactedName'
 import {
-  computeExpected, formatCents, formatDate, formatDateRange,
+  computeExpected, formatCents, formatDate,
   isInterestingSubmission, normalizeProvider, statusBadgeClass, statusBreakdown,
 } from '../utils'
 import { useYear } from '../context/YearContext'
@@ -29,11 +29,11 @@ function RemainingBar({ benefits, label }: { benefits: BenefitsSnapshotOut | nul
   )
 }
 
-function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
+export function SubmissionModal({ onClose, initial, memberNames = [], providerNames = [] }: {
   onClose: () => void
   initial?: SubmissionResponse
-  memberNames: string[]
-  providerNames: string[]
+  memberNames?: string[]
+  providerNames?: string[]
 }) {
   const qc = useQueryClient()
   const { year } = useYear()
@@ -126,7 +126,10 @@ function SubmissionModal({ onClose, initial, memberNames, providerNames }: {
     },
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ['submissions'] })
+      qc.invalidateQueries({ queryKey: ['submission', result.id] })
       qc.invalidateQueries({ queryKey: ['dashboard'] })
+      qc.invalidateQueries({ queryKey: ['suggestions'] })
+      qc.invalidateQueries({ queryKey: ['totals'] })
       qc.invalidateQueries({ queryKey: ['providerNetworkDefaults'] })
       if (isEdit || skipUpload) { onClose(); return }
       // Step 2 mounts ClaimFilingPanel, which drives Anthem's wizard for us.
@@ -405,27 +408,32 @@ export default function Submissions() {
         </label>
       </div>
       {isLoading ? <div className="text-gray-500">Loading…</div> : (
-        <div className="bg-white border rounded-lg overflow-hidden shadow-sm">
+        <div className="bg-white border rounded-lg overflow-x-auto shadow-sm">
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b">
               <tr>
                 {['Member', 'Provider', 'Service Date', 'Billed', 'Expected', 'Submitted', 'Match Status', 'Anthem Status', 'Plan Paid', 'Flags', ''].map((h) => (
-                  <th key={h} className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide">{h}</th>
+                  <th key={h} className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide whitespace-nowrap">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
               {submissions.map((sub) => (
                 <tr key={sub.id} className="hover:bg-gray-50">
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <Link to={`/submissions/${sub.id}`} className="font-medium text-blue-600 hover:underline"><RedactedName value={sub.member_name} /></Link>
                   </td>
-                  <td className="px-4 py-3 text-gray-700">{sub.provider_name}</td>
-                  <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{formatDateRange(sub.service_date, sub.service_date_end)}</td>
-                  <td className="px-4 py-3">{formatCents(sub.amount_billed)}</td>
-                  <td className="px-4 py-3">{formatCents(sub.expected_reimbursement)}</td>
-                  <td className="px-4 py-3 text-gray-500">{formatDate(sub.submitted_date)}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3 text-gray-700">{sub.provider_name}</td>
+                  <td className="px-3 py-3 text-gray-500 whitespace-nowrap">
+                    <div>{formatDate(sub.service_date)}</div>
+                    {sub.service_date_end && sub.service_date_end !== sub.service_date && (
+                      <div className="text-xs text-gray-400">– {formatDate(sub.service_date_end)}</div>
+                    )}
+                  </td>
+                  <td className="px-3 py-3 whitespace-nowrap">{formatCents(sub.amount_billed)}</td>
+                  <td className="px-3 py-3 whitespace-nowrap">{formatCents(sub.expected_reimbursement)}</td>
+                  <td className="px-3 py-3 text-gray-500 whitespace-nowrap">{formatDate(sub.submitted_date)}</td>
+                  <td className="px-3 py-3">
                     <span className={`text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${sub.anthem_claim_count > 0 ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
                       {sub.anthem_claim_count === 0
                         ? 'Unmatched'
@@ -434,7 +442,7 @@ export default function Submissions() {
                         : `Matched (${sub.anthem_claim_count})`}
                     </span>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     {sub.anthem_claim_status ? (
                       <span
                         title={statusBreakdown(sub.anthem_totals)}
@@ -444,10 +452,10 @@ export default function Submissions() {
                       </span>
                     ) : <span className="text-gray-300">—</span>}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3 whitespace-nowrap">
                     {sub.anthem_plan_paid != null ? formatCents(sub.anthem_plan_paid) : <span className="text-gray-300">—</span>}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3">
                     <div className="flex gap-1 flex-wrap">
                       {sub.flags.map((f, i) => <AlertBadge key={i} flag={f.flag} severity={f.severity} />)}
                       {sub.escalated_at && (
@@ -461,7 +469,7 @@ export default function Submissions() {
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-3 py-3 whitespace-nowrap">
                     <div className="flex gap-3">
                       {sub.pdf_path && !sub.submitted_date && (
                         <button
@@ -488,7 +496,7 @@ export default function Submissions() {
                 </tr>
               ))}
               {submissions.length === 0 && (
-                <tr><td colSpan={11} className="px-4 py-8 text-center text-gray-400">No submissions</td></tr>
+                <tr><td colSpan={11} className="px-3 py-8 text-center text-gray-400">No submissions</td></tr>
               )}
             </tbody>
           </table>
