@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.claim_summary import get_coinsurance_pcts, infer_claim_network
 from app.config import plan_year_dates
 from app.database import get_db
 from app.models import AnthemClaim
@@ -13,7 +14,8 @@ from app.schemas import AnthemClaimResponse
 router = APIRouter()
 
 
-def _to_response(claim: AnthemClaim) -> AnthemClaimResponse:
+def _to_response(claim: AnthemClaim, in_pct: int = 10, oon_pct: int = 30) -> AnthemClaimResponse:
+    inferred, rate = infer_claim_network(claim, in_pct=in_pct, oon_pct=oon_pct)
     return AnthemClaimResponse(
         claim_number=claim.claim_number,
         claim_type=claim.claim_type,
@@ -37,6 +39,8 @@ def _to_response(claim: AnthemClaim) -> AnthemClaimResponse:
         last_seen_at=claim.last_seen_at,
         is_matched=claim.match is not None,
         matched_submission_id=claim.match.submission_id if claim.match else None,
+        inferred_network=inferred,
+        coinsurance_rate_pct=rate,
     )
 
 
@@ -59,7 +63,8 @@ def list_anthem_claims(
         )
         .options(selectinload(AnthemClaim.match))
     ).all()
-    results = [_to_response(c) for c in claims]
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    results = [_to_response(c, in_pct=in_pct, oon_pct=oon_pct) for c in claims]
 
     if matched == "true":
         results = [r for r in results if r.is_matched]
@@ -82,4 +87,5 @@ def get_anthem_claim(claim_number: str, db: Session = Depends(get_db)):
     ).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
-    return _to_response(claim)
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(claim, in_pct=in_pct, oon_pct=oon_pct)

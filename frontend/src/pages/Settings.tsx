@@ -2,11 +2,24 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { useRedact } from '../context/RedactContext'
+import SortableTh from '../components/SortableTh'
+import { compareNullable, type SortDir } from '../utils'
+
+type AliasSortKey = 'canonical_name' | 'anthem_name'
 
 export default function Settings() {
   const qc = useQueryClient()
   const { redact, toggle } = useRedact()
   const { data: aliases, isLoading } = useQuery({ queryKey: ['aliases'], queryFn: api.providers.aliases })
+  const [aliasSortKey, setAliasSortKey] = useState<AliasSortKey>('canonical_name')
+  const [aliasSortDir, setAliasSortDir] = useState<SortDir>('asc')
+  const handleAliasSort = (key: AliasSortKey) => {
+    if (aliasSortKey === key) setAliasSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+    else { setAliasSortKey(key); setAliasSortDir('asc') }
+  }
+  const sortedAliases = [...(aliases ?? [])].sort((a, b) =>
+    compareNullable(a[aliasSortKey], b[aliasSortKey], aliasSortDir)
+  )
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.providers.deleteAlias(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['aliases'] }),
@@ -51,13 +64,13 @@ export default function Settings() {
           <table className="w-full text-sm">
             <thead className="border-b">
               <tr className="text-xs text-gray-400 uppercase">
-                <th className="text-left pb-2">Your Name</th>
-                <th className="text-left pb-2">Anthem Name</th>
+                <SortableTh label="Your Name" sortKey="canonical_name" activeKey={aliasSortKey} dir={aliasSortDir} onSort={handleAliasSort} className="text-left pb-2 text-xs text-gray-400 uppercase font-semibold" />
+                <SortableTh label="Anthem Name" sortKey="anthem_name" activeKey={aliasSortKey} dir={aliasSortDir} onSort={handleAliasSort} className="text-left pb-2 text-xs text-gray-400 uppercase font-semibold" />
                 <th className="pb-2"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
-              {aliases.map((a) => (
+              {sortedAliases.map((a) => (
                 <tr key={a.id}>
                   <td className="py-2 text-gray-700">{a.canonical_name}</td>
                   <td className="py-2 text-gray-500">{a.anthem_name}</td>
@@ -137,7 +150,7 @@ export default function Settings() {
         <h2 className="font-semibold text-gray-900 mb-1">Alert Thresholds</h2>
         <p className="text-sm text-gray-500 mb-3">Edit <code className="bg-gray-100 px-1 rounded text-xs">backend/app/config.py</code> to change these.</p>
         <dl className="space-y-2 text-sm">
-          {[['MISSING after', '30 days'], ['STALE_PENDING after', '30 days'], ['VANISHED', 'gone from latest export'], ['UNDERPAID threshold', '$25 or 10%'], ['Totals drift', '$50']].map(([label, value]) => (
+          {[['MISSING after', '30 days'], ['STALE_PENDING after', '30 days'], ['VANISHED', 'gone from latest export'], ['UNDERPAID / OVERPAID', 'any allowed mismatch ($0 tolerance)'], ['Totals drift', '$50']].map(([label, value]) => (
             <div key={label} className="flex justify-between">
               <dt className="text-gray-500">{label}</dt>
               <dd className="font-medium text-gray-900">{value}</dd>

@@ -26,13 +26,13 @@ _CSV_HEADER = (
 )
 
 
-def _csv(status: str = "Approved", plan_paid: str = "684.00", your_cost: str = "0.00") -> bytes:
-    """One claim that matches SUBMISSION_BODY. Default: paid $684 against an expected
+def _csv(status: str = "Approved", allowed: str = "684.00", plan_paid: str = "684.00", your_cost: str = "0.00") -> bytes:
+    """One claim that matches SUBMISSION_BODY. Default: allowed $684 against an expected
     $513 — an overpayment, the case manual resolution exists for."""
     return (
         _CSV_HEADER
         + f"CLM-001,Medical,Alex Carter (1980-09-20),{_TODAY},{status},Sunrise Behavior Therapy,"
-        f"570.00,0.00,570.00,{plan_paid},0.00,0.00,0.00,0.00,0.00,{your_cost},{_TODAY},{_TODAY}\r\n"
+        f"570.00,0.00,{allowed},{plan_paid},0.00,0.00,0.00,0.00,0.00,{your_cost},{_TODAY},{_TODAY}\r\n"
     ).encode()
 
 
@@ -98,8 +98,8 @@ def test_new_yellow_flag_reopens(client: TestClient):
     sub = _setup_overpaid(client)
     client.post(f"{BASE}/{sub['id']}/resolve")
 
-    # Reprocessed downward: no longer overpaid, now underpaid by $513.
-    _ingest(client, _csv(plan_paid="0.00", your_cost="570.00"))
+    # Reprocessed downward: no longer overpaid, now underpaid (allowed $200 vs expected $513).
+    _ingest(client, _csv(allowed="200.00", plan_paid="0.00", your_cost="570.00"))
 
     after = client.get(f"{BASE}/{sub['id']}").json()
     assert after["resolved_at"] is None
@@ -112,8 +112,8 @@ def test_flags_going_away_keeps_it_resolved(client: TestClient):
     sub = _setup_overpaid(client)
     client.post(f"{BASE}/{sub['id']}/resolve")
 
-    # Paid exactly as expected — no flags at all.
-    _ingest(client, _csv(plan_paid="513.00", your_cost="57.00"))
+    # Allowed exactly as expected — no flags at all.
+    _ingest(client, _csv(allowed="513.00", plan_paid="513.00", your_cost="57.00"))
 
     after = client.get(f"{BASE}/{sub['id']}").json()
     assert after["resolved_at"] is not None

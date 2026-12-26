@@ -1,14 +1,57 @@
-"""Shared aggregation logic for multi-claim submissions (1:N matching).
+"""Shared aggregation and network-inference helpers for multi-claim submissions.
 
-Used by alerts, submissions routes, resolution, matching, and escalations so
-financial rollups, billed-coverage checks, and derived statuses stay consistent
-everywhere.
+Used by alerts, submissions routes, anthem_claims routes, resolution, matching,
+and escalations so financial rollups, billed-coverage checks, coinsurance rate
+inference, and derived statuses stay consistent everywhere.
 """
 
 from dataclasses import dataclass
 from typing import Optional
 
+from sqlalchemy.orm import Session
+
 from app import config
+from app.models import PlanConfig
+
+
+def get_coinsurance_pcts(db: Session) -> tuple[int, int]:
+    """Return (in_network_coinsurance_pct, out_of_network_coinsurance_pct)."""
+    cfg = db.get(PlanConfig, 1)
+    if cfg is None:
+        return (10, 30)
+    return (cfg.in_network_coinsurance_pct, cfg.out_of_network_coinsurance_pct)
+
+
+def infer_claim_network(
+    claim,
+    in_pct: int = 10,
+    oon_pct: int = 30,
+    tolerance_pct: float = 2.0,
+) -> tuple[Optional[str], Optional[float]]:
+    """Infer whether an Approved claim was processed as in-network or out-of-network
+    from its coinsurance rate: coinsurance / (allowed - deductible).
+
+    Returns (inferred_network, coinsurance_rate_pct) where inferred_network is
+    'in_network', 'out_of_network', or None when no conclusive coinsurance signal
+    is present (e.g. $0 coinsurance after OOP max, deductible-only, or mid-claim
+    OOP cap producing a partial rate like 3.6%).
+    """
+    if getattr(claim, "status", None) != "Approved":
+        return (None, None)
+    coinsurance = getattr(claim, "coinsurance", 0) or 0
+    allowed = getattr(claim, "allowed", 0) or 0
+    deductible = getattr(claim, "deductible", 0) or 0
+    base = allowed - deductible
+    if coinsurance <= 0 or base <= 0:
+        return (None, None)
+
+    rate = round(100.0 * coinsurance / base, 1)
+    if in_pct != oon_pct:
+        if abs(rate - oon_pct) <= tolerance_pct:
+            return ("out_of_network", rate)
+        if abs(rate - in_pct) <= tolerance_pct:
+            return ("in_network", rate)
+    return (None, rate)
 
 
 @dataclass

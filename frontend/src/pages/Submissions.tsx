@@ -9,9 +9,11 @@ import ClaimFilingPanel from '../components/ClaimFilingPanel'
 import FileWithAnthemModal from '../components/FileWithAnthemModal'
 import AlertBadge from '../components/Alert'
 import RedactedName from '../components/RedactedName'
+import SortableTh from '../components/SortableTh'
 import {
-  computeExpected, formatCents, formatDate,
+  compareNullable, formatCents, formatDate,
   isInterestingSubmission, normalizeProvider, statusBadgeClass, statusBreakdown,
+  type SortDir,
 } from '../utils'
 import { useYear } from '../context/YearContext'
 import { useRedact } from '../context/RedactContext'
@@ -41,7 +43,6 @@ export function SubmissionModal({ onClose, initial, memberNames = [], providerNa
   const isEdit = !!initial
 
   const { data: totals } = useQuery({ queryKey: ['totals', year], queryFn: () => api.totals.get(year) })
-  const { data: planConfig } = useQuery({ queryKey: ['planConfig'], queryFn: api.planConfig.get })
   const { data: networkDefaults } = useQuery({
     queryKey: ['providerNetworkDefaults'],
     queryFn: api.providers.networkDefaults,
@@ -62,7 +63,7 @@ export function SubmissionModal({ onClose, initial, memberNames = [], providerNa
     service_date_end: initial?.service_date_end ?? '',
     amount_billed: initial ? String(initial.amount_billed / 100) : '',
     expected_reimbursement: initial ? String(initial.expected_reimbursement / 100) : '',
-    network_treatment: (initial?.network_treatment ?? 'out_of_network') as SubmissionCreate['network_treatment'],
+    network_treatment: (initial?.network_treatment ?? 'in_network_exception') as SubmissionCreate['network_treatment'],
     submitted_date: initial?.submitted_date ?? '',
     submission_method: (initial?.submission_method ?? 'portal') as SubmissionCreate['submission_method'],
     notes: initial?.notes ?? '',
@@ -77,20 +78,14 @@ export function SubmissionModal({ onClose, initial, memberNames = [], providerNa
     : undefined
   const networkTreatment = providerNetwork ?? form.network_treatment
 
-  // Expected reimbursement is derived from billed + remaining benefits until the
-  // user types over it (or we're editing an existing submission).
+  // Expected Allowed defaults to 100% of billed until the user types over it
+  // (or we're editing an existing submission).
   const autoExpected = useMemo(() => {
-    if (isEdit || !totals || !planConfig) return null
+    if (isEdit) return null
     const billed = Math.round((parseFloat(form.amount_billed) || 0) * 100)
     if (!billed) return null
-    const oon = networkTreatment === 'out_of_network'
-    const benefits = oon ? totals.out_of_network.benefits : totals.in_network.benefits
-    if (!benefits) return null
-    const dedRemaining = benefits.deductible_limit - benefits.deductible_spent
-    const oopRemaining = benefits.oop_limit - benefits.oop_spent
-    const pct = (oon ? planConfig.out_of_network_coinsurance_pct : planConfig.in_network_coinsurance_pct) / 100
-    return (computeExpected(billed, dedRemaining, oopRemaining, pct) / 100).toFixed(2)
-  }, [form.amount_billed, networkTreatment, totals, planConfig, isEdit])
+    return (billed / 100).toFixed(2)
+  }, [form.amount_billed, isEdit])
   const expectedReimbursement = !expectedDirty && autoExpected !== null ? autoExpected : form.expected_reimbursement
 
   const mutation = useMutation({
@@ -243,7 +238,7 @@ export function SubmissionModal({ onClose, initial, memberNames = [], providerNa
               className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Expected ($)</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Expected Allowed ($)</label>
             <input type="number" step="0.01" value={expectedReimbursement}
               onChange={(e) => { setExpectedDirty(true); setForm((p) => ({ ...p, expected_reimbursement: e.target.value })) }}
               className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
@@ -255,8 +250,8 @@ export function SubmissionModal({ onClose, initial, memberNames = [], providerNa
             <select value={networkTreatment}
               onChange={(e) => { setNetworkDirty(true); setForm((p) => ({ ...p, network_treatment: e.target.value as SubmissionCreate['network_treatment'] })) }}
               className="w-full border rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="out_of_network">Out-of-Network</option>
               <option value="in_network_exception">In-Network Exception</option>
+              <option value="out_of_network">Out-of-Network</option>
             </select>
           </div>
           <div>
@@ -350,6 +345,18 @@ export function SubmissionModal({ onClose, initial, memberNames = [], providerNa
   )
 }
 
+type SubSortKey =
+  | 'member'
+  | 'provider'
+  | 'service_date'
+  | 'billed'
+  | 'expected'
+  | 'submitted'
+  | 'match'
+  | 'status'
+  | 'plan_paid'
+  | 'flags'
+
 export default function Submissions() {
   const { year } = useYear()
   const [showAdd, setShowAdd] = useState(false)
@@ -360,6 +367,17 @@ export default function Submissions() {
   const [filterStatus, setFilterStatus] = useState('all')
   const [filterProvider, setFilterProvider] = useState('')
   const [hideSettled, setHideSettled] = useState(true)
+  const [sortKey, setSortKey] = useState<SubSortKey>('service_date')
+  const [sortDir, setSortDir] = useState<SortDir>('desc')
+
+  const handleSort = (key: SubSortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSortKey(key)
+      setSortDir(key === 'service_date' || key === 'submitted' || key === 'billed' || key === 'expected' || key === 'plan_paid' || key === 'flags' ? 'desc' : 'asc')
+    }
+  }
 
   const params: Record<string, string> = { year: String(year) }
   if (filterMember) params.member = filterMember
@@ -375,6 +393,20 @@ export default function Submissions() {
   const submissions = (data ?? [])
     .filter((s) => !filterProvider || s.provider_name === filterProvider)
     .filter((s) => !hideSettled || isInterestingSubmission(s))
+    .sort((a, b) => {
+      switch (sortKey) {
+        case 'member': return compareNullable(a.member_name, b.member_name, sortDir)
+        case 'provider': return compareNullable(a.provider_name, b.provider_name, sortDir)
+        case 'service_date': return compareNullable(a.service_date, b.service_date, sortDir)
+        case 'billed': return compareNullable(a.amount_billed, b.amount_billed, sortDir)
+        case 'expected': return compareNullable(a.expected_reimbursement, b.expected_reimbursement, sortDir)
+        case 'submitted': return compareNullable(a.submitted_date, b.submitted_date, sortDir)
+        case 'match': return compareNullable(a.anthem_claim_count, b.anthem_claim_count, sortDir)
+        case 'status': return compareNullable(a.anthem_claim_status, b.anthem_claim_status, sortDir)
+        case 'plan_paid': return compareNullable(a.anthem_plan_paid, b.anthem_plan_paid, sortDir)
+        case 'flags': return compareNullable(a.flags.length, b.flags.length, sortDir)
+      }
+    })
 
   return (
     <div>
@@ -412,9 +444,17 @@ export default function Submissions() {
           <table className="w-full text-sm">
             <thead className="bg-gray-50 border-b">
               <tr>
-                {['Member', 'Provider', 'Service Date', 'Billed', 'Expected', 'Submitted', 'Match Status', 'Anthem Status', 'Plan Paid', 'Flags', ''].map((h) => (
-                  <th key={h} className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wide whitespace-nowrap">{h}</th>
-                ))}
+                <SortableTh label="Member" sortKey="member" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Provider" sortKey="provider" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Service Date" sortKey="service_date" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Billed" sortKey="billed" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Exp. Allowed" sortKey="expected" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Submitted" sortKey="submitted" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Match" sortKey="match" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Anthem Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Plan Paid" sortKey="plan_paid" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortableTh label="Flags" sortKey="flags" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <th className="px-3 py-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -453,7 +493,14 @@ export default function Submissions() {
                     ) : <span className="text-gray-300">—</span>}
                   </td>
                   <td className="px-3 py-3 whitespace-nowrap">
-                    {sub.anthem_plan_paid != null ? formatCents(sub.anthem_plan_paid) : <span className="text-gray-300">—</span>}
+                    {sub.anthem_plan_paid != null ? (
+                      <div>
+                        <div>{formatCents(sub.anthem_plan_paid)}</div>
+                        {sub.anthem_allowed != null && sub.anthem_allowed !== sub.anthem_plan_paid && (
+                          <div className="text-xs text-gray-400">Allow {formatCents(sub.anthem_allowed)}</div>
+                        )}
+                      </div>
+                    ) : <span className="text-gray-300">—</span>}
                   </td>
                   <td className="px-3 py-3">
                     <div className="flex gap-1 flex-wrap">

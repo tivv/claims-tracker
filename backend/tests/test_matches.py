@@ -134,7 +134,9 @@ def test_multiple_claims_linked_to_one_submission(client, db):
 
 def test_batch_match_links_all_and_deduplicates_aliases(client, db):
     sub = client.post("/api/submissions", json={
-        **SUBMISSION_BODY, "provider_name": "Bluebird Speech",
+        **SUBMISSION_BODY,
+        "provider_name": "Bluebird Speech",
+        "expected_reimbursement": 240_000,
     }).json()
     for num in ("CLM-B1", "CLM-B2"):
         db.add(AnthemClaim(

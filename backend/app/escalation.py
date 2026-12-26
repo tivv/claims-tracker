@@ -54,11 +54,18 @@ _TEMPLATES = {
     ),
     "UNDERPAID": (
         "I'm following up on a member submitted claim for {provider} (date of service "
-        "{service_date}{claim_ref}).{submitted} The claim was approved but reimbursed "
-        "{plan_paid} versus the {expected} I expected — a shortfall of {diff}. I'd "
-        "appreciate your help reviewing how it was processed and correcting the "
+        "{service_date}{claim_ref}).{submitted} The claim was approved with an allowed "
+        "amount of {allowed} versus the {expected} I expected — a shortfall of {diff}. "
+        "I'd appreciate your help reviewing how it was processed and correcting the "
         "reimbursement if it was underpaid. Please let me know if you need anything "
         "further."
+    ),
+    "PROCESSED_AS_OON": (
+        "I'm following up on a member submitted claim for {provider} (date of service "
+        "{service_date}{claim_ref}) that has an approved in-network exception.{submitted} "
+        "Anthem applied {coinsurance_pct}% coinsurance instead of my {expected_pct}% "
+        "in-network coinsurance rate. I believe this claim was processed as out-of-network "
+        "and would appreciate your help getting it reprocessed under the in-network exception."
     ),
     "BILLED_MISMATCH": (
         "I'm following up on a member submitted claim for {provider} (date of service "
@@ -79,7 +86,7 @@ _TEMPLATES = {
 # Which template wins when a submission carries several flags (most actionable first).
 _PRIORITY = [
     "DENIED", "VANISHED", "MISSING", "STALE_PENDING",
-    "INN_EXCEPTION_NOT_APPLIED", "UNDERPAID", "BILLED_MISMATCH",
+    "PROCESSED_AS_OON", "INN_EXCEPTION_NOT_APPLIED", "UNDERPAID", "BILLED_MISMATCH",
 ]
 
 
@@ -165,6 +172,7 @@ def build_escalation_message(
     else:
         ref_nums = []
 
+    allowed_cents = details.get("allowed_cents", details.get("plan_paid_cents", 0))
     values = {
         "provider": submission.provider_name,
         "service_date": _service_date_str(submission),
@@ -172,6 +180,7 @@ def build_escalation_message(
         "submitted": f" I submitted this claim on {submitted}." if submitted else "",
         "days_pending": details.get("days_pending", ""),
         "days_waiting": details.get("days_waiting", ""),
+        "allowed": _dollars(allowed_cents),
         "plan_paid": _dollars(details.get("plan_paid_cents", 0)),
         "expected": _dollars(expected_cents),
         "expected_note": (
@@ -181,5 +190,7 @@ def build_escalation_message(
         "diff": _dollars(abs(details.get("diff_cents", 0))),
         "submitted_billed": _dollars(details.get("submitted_billed_cents", 0)),
         "approved_billed": _dollars(details.get("approved_billed_cents", 0)),
+        "coinsurance_pct": details.get("coinsurance_pct", ""),
+        "expected_pct": details.get("expected_pct", ""),
     }
     return template.format(**values)

@@ -74,6 +74,8 @@ class MatchedClaimOut(BaseModel):
     last_seen_at: datetime
     match_type: str
     matched_at: datetime
+    inferred_network: Optional[str] = None
+    coinsurance_rate_pct: Optional[float] = None
 
 
 class AnthemTotalsOut(BaseModel):
@@ -116,6 +118,7 @@ class SubmissionResponse(BaseModel):
     anthem_totals: Optional[AnthemTotalsOut] = None
     anthem_claim_count: int = 0
     anthem_claim_status: Optional[str] = None
+    anthem_allowed: Optional[int] = None
     anthem_plan_paid: Optional[int] = None
     superseded_by: Optional[SubmissionRef] = None
     supersedes: list[SubmissionRef] = []
@@ -177,6 +180,8 @@ class AnthemClaimResponse(BaseModel):
     last_seen_at: datetime
     is_matched: bool = False
     matched_submission_id: Optional[str] = None
+    inferred_network: Optional[str] = None
+    coinsurance_rate_pct: Optional[float] = None
 
 
 class CandidateClaimOut(AnthemClaimResponse):
@@ -233,6 +238,7 @@ class DashboardCounts(BaseModel):
     needs_refile: int = 0
     underpaid: int = 0
     billed_mismatch: int = 0
+    processed_as_oon: int = 0
     overpaid: int = 0
     unsubmitted: int = 0
     vanished: int = 0

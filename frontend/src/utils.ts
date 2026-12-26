@@ -1,4 +1,4 @@
-import type { AnthemTotals, SubmissionResponse } from './types'
+import type { AnthemClaimResponse, AnthemTotals, MatchedClaim, SubmissionResponse } from './types'
 
 export function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`
@@ -76,6 +76,55 @@ export function computeExpected(
   return billedCents - memberOop
 }
 
+export type SortDir = 'asc' | 'desc'
+
+/** Compare two nullable values so nulls/empty strings always sink to the bottom
+ *  regardless of ascending or descending sort direction. */
+export function compareNullable(
+  a: string | number | null | undefined,
+  b: string | number | null | undefined,
+  dir: SortDir,
+): number {
+  const aEmpty = a === null || a === undefined || a === ''
+  const bEmpty = b === null || b === undefined || b === ''
+  if (aEmpty && bEmpty) return 0
+  if (aEmpty) return 1
+  if (bEmpty) return -1
+  let cmp: number
+  if (typeof a === 'number' && typeof b === 'number') {
+    cmp = a - b
+  } else {
+    cmp = String(a).localeCompare(String(b), undefined, { sensitivity: 'base' })
+  }
+  return dir === 'asc' ? cmp : -cmp
+}
+
+export type HeuristicClaim = Pick<
+  AnthemClaimResponse | MatchedClaim,
+  'status' | 'allowed' | 'plan_paid' | 'deductible' | 'coinsurance' | 'inferred_network' | 'coinsurance_rate_pct'
+>
+
+export function networkHeuristicLabel(claim: HeuristicClaim): string {
+  if (claim.inferred_network === 'in_network') {
+    return `INN (${claim.coinsurance_rate_pct ?? 10}%)`
+  }
+  if (claim.inferred_network === 'out_of_network') {
+    return `OON (${claim.coinsurance_rate_pct ?? 30}%)`
+  }
+  if (claim.coinsurance_rate_pct != null) {
+    return `Coins ${claim.coinsurance_rate_pct}%`
+  }
+  if (claim.status === 'Approved') {
+    if (claim.allowed > 0 && claim.plan_paid === claim.allowed && claim.deductible === 0 && claim.coinsurance === 0) {
+      return '100% Paid'
+    }
+    if (claim.deductible > 0 && claim.coinsurance === 0) {
+      return 'Deductible'
+    }
+  }
+  return ''
+}
+
 export const FLAG_LABELS: Record<string, string> = {
   MISSING: 'Missing',
   STALE_PENDING: 'Stale Pending',
@@ -83,6 +132,7 @@ export const FLAG_LABELS: Record<string, string> = {
   NEEDS_REFILE: 'Needs Re-file',
   UNDERPAID: 'Underpaid',
   BILLED_MISMATCH: 'Billed Mismatch',
+  PROCESSED_AS_OON: 'Processed as OON',
   OVERPAID: 'Overpaid',
   UNSUBMITTED: 'Unsubmitted',
   APPROVED_ZERO_PAID: 'Zero Paid',

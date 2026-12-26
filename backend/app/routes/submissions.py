@@ -8,7 +8,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.alerts import compute_flags, compute_raw_flags
-from app.claim_summary import summarize_claims
+from app.claim_summary import get_coinsurance_pcts, infer_claim_network, summarize_claims
 from app.config import plan_year_dates
 from app.database import get_db
 from app.extraction import extract_submission_fields
@@ -31,15 +31,24 @@ def latest_ingest_at(db: Session) -> Optional[datetime]:
     return db.scalar(select(func.max(AnthemClaim.last_seen_at)))
 
 
-def _to_response(submission: Submission, latest_ingest: Optional[datetime] = None) -> SubmissionResponse:
+def _to_response(
+    submission: Submission,
+    latest_ingest: Optional[datetime] = None,
+    in_pct: int = 10,
+    oon_pct: int = 30,
+) -> SubmissionResponse:
     matches = [m for m in (submission.matches or []) if m.anthem_claim is not None]
     matches.sort(key=lambda m: (m.anthem_claim.service_date, m.anthem_claim_number))
 
     summary = summarize_claims(submission, matches)
-    flags = compute_flags(submission, matches, latest_ingest_at=latest_ingest)
+    flags = compute_flags(
+        submission, matches, latest_ingest_at=latest_ingest, in_pct=in_pct, oon_pct=oon_pct
+    )
 
-    matched_claims = [
-        MatchedClaimOut(
+    matched_claims = []
+    for m in matches:
+        inferred, rate = infer_claim_network(m.anthem_claim, in_pct=in_pct, oon_pct=oon_pct)
+        matched_claims.append(MatchedClaimOut(
             claim_number=m.anthem_claim.claim_number,
             claim_type=m.anthem_claim.claim_type,
             patient_name=m.anthem_claim.patient_name,
@@ -61,9 +70,9 @@ def _to_response(submission: Submission, latest_ingest: Optional[datetime] = Non
             last_seen_at=m.anthem_claim.last_seen_at,
             match_type=m.match_type,
             matched_at=m.matched_at,
-        )
-        for m in matches
-    ]
+            inferred_network=inferred,
+            coinsurance_rate_pct=rate,
+        ))
 
     anthem_totals = (
         AnthemTotalsOut(
@@ -109,6 +118,7 @@ def _to_response(submission: Submission, latest_ingest: Optional[datetime] = Non
         anthem_totals=anthem_totals,
         anthem_claim_count=summary.claim_count,
         anthem_claim_status=summary.aggregate_status,
+        anthem_allowed=summary.allowed if summary.claim_count > 0 else None,
         anthem_plan_paid=summary.plan_paid if summary.claim_count > 0 else None,
         superseded_by=SubmissionRef.model_validate(submission.superseded_by) if submission.superseded_by else None,
         supersedes=[SubmissionRef.model_validate(s) for s in submission.supersedes],
@@ -155,7 +165,8 @@ def list_submissions(
     submissions = db.scalars(q).all()
 
     latest_ingest = latest_ingest_at(db)
-    results = [_to_response(s, latest_ingest) for s in submissions]
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    results = [_to_response(s, latest_ingest, in_pct=in_pct, oon_pct=oon_pct) for s in submissions]
 
     if member:
         results = [r for r in results if member.lower() in r.member_name.lower()]
@@ -187,7 +198,8 @@ def create_submission(body: SubmissionCreate, db: Session = Depends(get_db)):
     sub = db.scalars(
         select(Submission).where(Submission.id == sub.id).options(*_load_options())
     ).one()
-    return _to_response(sub, latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.get("/submissions/{id}", response_model=SubmissionResponse)
@@ -197,7 +209,8 @@ def get_submission(id: str, db: Session = Depends(get_db)):
     ).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
-    return _to_response(sub, latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.get("/submissions/{id}/candidate-claims", response_model=list[CandidateClaimOut])
@@ -241,6 +254,7 @@ def list_candidate_claims(
     year_start, year_end = plan_year_dates(start_date.year)
     q_norm = q.strip().lower() if q else None
 
+    in_pct, oon_pct = get_coinsurance_pcts(db)
     ranked: list[tuple[tuple, CandidateClaimOut]] = []
     for c in unmatched:
         if _first_name(c.patient_name) != member_first:
@@ -276,6 +290,7 @@ def list_candidate_claims(
         else:
             tier, hint = 6, None
 
+        inferred, rate = infer_claim_network(c, in_pct=in_pct, oon_pct=oon_pct)
         out = CandidateClaimOut(
             claim_number=c.claim_number,
             claim_type=c.claim_type,
@@ -299,6 +314,8 @@ def list_candidate_claims(
             last_seen_at=c.last_seen_at,
             is_matched=False,
             matched_submission_id=None,
+            inferred_network=inferred,
+            coinsurance_rate_pct=rate,
             match_hint=hint,
         )
         sort_key = (tier, abs((c.service_date - start_date).days), c.service_date, c.claim_number)
@@ -327,7 +344,8 @@ def update_submission(id: str, body: SubmissionUpdate, db: Session = Depends(get
     sub = db.scalars(
         select(Submission).where(Submission.id == id).options(*_load_options())
     ).one()
-    return _to_response(sub, latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.post("/submissions/{id}/supersede", response_model=SubmissionResponse)
@@ -348,7 +366,8 @@ def supersede_submission(id: str, body: SupersedeRequest, db: Session = Depends(
     sub = db.scalars(
         select(Submission).where(Submission.id == id).options(*_load_options())
     ).one()
-    return _to_response(sub, latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.delete("/submissions/{id}/supersede", response_model=SubmissionResponse)
@@ -363,7 +382,8 @@ def unsupersede_submission(id: str, db: Session = Depends(get_db)):
     sub = db.scalars(
         select(Submission).where(Submission.id == id).options(*_load_options())
     ).one()
-    return _to_response(sub, latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.post("/submissions/{id}/resolve", response_model=SubmissionResponse)
@@ -377,7 +397,10 @@ def resolve_submission(id: str, db: Session = Depends(get_db)):
     ).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
-    flags = compute_raw_flags(sub, sub.matches, latest_ingest_at=latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    flags = compute_raw_flags(
+        sub, sub.matches, latest_ingest_at=latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct
+    )
     sub.resolved_at = datetime.now(timezone.utc)
     sub.resolved_flags = snapshot_flags(flags)
     sub.updated_at = datetime.now(timezone.utc)
@@ -385,7 +408,7 @@ def resolve_submission(id: str, db: Session = Depends(get_db)):
     sub = db.scalars(
         select(Submission).where(Submission.id == id).options(*_load_options())
     ).one()
-    return _to_response(sub, latest_ingest_at(db))
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.delete("/submissions/{id}/resolve", response_model=SubmissionResponse)
@@ -401,7 +424,8 @@ def unresolve_submission(id: str, db: Session = Depends(get_db)):
     sub = db.scalars(
         select(Submission).where(Submission.id == id).options(*_load_options())
     ).one()
-    return _to_response(sub, latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    return _to_response(sub, latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct)
 
 
 @router.delete("/submissions/{id}", status_code=204)

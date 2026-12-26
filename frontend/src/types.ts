@@ -36,6 +36,8 @@ export interface MatchedClaim {
   last_seen_at: string
   match_type: string
   matched_at: string
+  inferred_network: 'in_network' | 'out_of_network' | null
+  coinsurance_rate_pct: number | null
 }
 
 export interface AnthemTotals {
@@ -78,6 +80,7 @@ export interface SubmissionResponse {
   anthem_totals: AnthemTotals | null
   anthem_claim_count: number
   anthem_claim_status: AggregateClaimStatus | null
+  anthem_allowed: number | null
   anthem_plan_paid: number | null
   superseded_by: SubmissionRef | null
   supersedes: SubmissionRef[]
@@ -120,6 +123,8 @@ export interface AnthemClaimResponse {
   last_seen_at: string
   is_matched: boolean
   matched_submission_id: string | null
+  inferred_network: 'in_network' | 'out_of_network' | null
+  coinsurance_rate_pct: number | null
 }
 
 export interface CandidateClaim extends AnthemClaimResponse {
@@ -146,6 +151,7 @@ export interface DashboardCounts {
   needs_refile: number
   underpaid: number
   billed_mismatch: number
+  processed_as_oon: number
   overpaid: number
   unsubmitted: number
   vanished: number

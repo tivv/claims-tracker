@@ -31,6 +31,7 @@ def test_dashboard_empty(client):
         "needs_refile": 0,
         "underpaid": 0,
         "billed_mismatch": 0,
+        "processed_as_oon": 0,
         "overpaid": 0,
         "unsubmitted": 0,
         "vanished": 0,

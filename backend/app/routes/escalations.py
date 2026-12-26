@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import automation
 from app.alerts import compute_flags
+from app.claim_summary import get_coinsurance_pcts
 from app.database import get_db
 from app.escalation import build_escalation_message
 from app.models import Match, Submission
@@ -22,7 +23,10 @@ def escalate_draft(id: str, db: Session = Depends(get_db)):
     ).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
-    flags = compute_flags(sub, sub.matches, latest_ingest_at=latest_ingest_at(db))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
+    flags = compute_flags(
+        sub, sub.matches, latest_ingest_at=latest_ingest_at(db), in_pct=in_pct, oon_pct=oon_pct
+    )
     claims = [m.anthem_claim for m in sub.matches if m.anthem_claim is not None]
     claims.sort(key=lambda c: (c.service_date, c.claim_number))
     return EscalationDraft(

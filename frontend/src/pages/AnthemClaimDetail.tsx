@@ -2,6 +2,7 @@ import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import RedactedName from '../components/RedactedName'
+import NetworkHeuristicBadge from '../components/NetworkHeuristicBadge'
 import { formatCents, formatDate } from '../utils'
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
@@ -54,6 +55,7 @@ export default function AnthemClaimDetail() {
           <Row label="Service Date" value={formatDate(claim.service_date)} />
           <Row label="Received Date" value={formatDate(claim.received_date)} />
           <Row label="Processed Date" value={formatDate(claim.processed_date)} />
+          <Row label="Processed As" value={<NetworkHeuristicBadge claim={claim} />} />
           <Row
             label="Matched"
             value={

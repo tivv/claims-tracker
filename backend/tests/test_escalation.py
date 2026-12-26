@@ -199,3 +199,19 @@ def test_billed_mismatch_template(make_submission, make_claim):
     assert "$600.00" in msg
     assert "$300.00" in msg
     assert "Anthem claim #CLM-1" in msg
+
+
+def test_processed_as_oon_template(make_submission, make_claim):
+    sub = make_submission(network_treatment="in_network_exception")
+    c1 = make_claim(claim_number="CLM-OON", status="Approved", billed=15_000, allowed=15_000, coinsurance=4_500, plan_paid=10_500)
+    msg = build_escalation_message(
+        sub,
+        [Alert("PROCESSED_AS_OON", "yellow", {
+            "claim_numbers": ["CLM-OON"], "coinsurance_pct": 30.0, "expected_pct": 10,
+        })],
+        claims=[c1],
+    )
+    assert "30.0% coinsurance" in msg
+    assert "10%" in msg
+    assert "out-of-network" in msg.lower()
+    assert "Anthem claim #CLM-OON" in msg

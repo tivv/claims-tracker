@@ -5,6 +5,7 @@ import { api } from '../api'
 import AlertBadge from '../components/Alert'
 import LinkClaimsModal from '../components/LinkClaimsModal'
 import Modal from '../components/Modal'
+import NetworkHeuristicBadge from '../components/NetworkHeuristicBadge'
 import { SubmissionModal } from './Submissions'
 import { formatCents, formatDate, formatDateRange, maskName, statusBadgeClass, statusBreakdown } from '../utils'
 import { useRedact } from '../context/RedactContext'
@@ -144,7 +145,7 @@ export default function SubmissionDetail() {
               ['Submitted', formatDate(sub.submitted_date)],
               ['Method', sub.submission_method],
               ['Billed', formatCents(sub.amount_billed)],
-              ['Expected', formatCents(sub.expected_reimbursement)],
+              ['Expected Allowed', formatCents(sub.expected_reimbursement)],
               ['Network', sub.network_treatment === 'in_network_exception' ? 'In-Network Exception' : 'Out-of-Network'],
             ] as [string, string][]).map(([label, value]) => (
               <div key={label} className="flex justify-between">
@@ -256,13 +257,17 @@ export default function SubmissionDetail() {
                     </div>
                   )}
                   <div className="flex justify-between">
-                    <span className="text-gray-600">Plan Paid</span>
+                    <span className="text-gray-600">Allowed</span>
                     <span className="font-medium text-gray-900">
-                      {formatCents(totals.plan_paid)}
+                      {formatCents(totals.allowed)}
                       {totals.approved_count > 0 && (
-                        <DiffTag diff={totals.plan_paid - sub.expected_reimbursement} />
+                        <DiffTag diff={totals.allowed - sub.expected_reimbursement} />
                       )}
                     </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-600">Plan Paid</span>
+                    <span className="font-medium text-gray-900">{formatCents(totals.plan_paid)}</span>
                   </div>
                   <div className="grid grid-cols-3 gap-2 pt-2 border-t text-xs text-gray-600">
                     <div>
@@ -295,6 +300,7 @@ export default function SubmissionDetail() {
                         <span className={`text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${statusBadgeClass(claim.status)}`}>
                           {claim.status}
                         </span>
+                        <NetworkHeuristicBadge claim={claim} />
                       </div>
                       <button
                         onClick={() => unlinkOneMutation.mutate(claim.claim_number)}
@@ -307,11 +313,16 @@ export default function SubmissionDetail() {
                     <div className="text-xs text-gray-500">
                       {claim.provider_name} · Service {formatDate(claim.service_date)}
                       {claim.received_date ? ` · Received ${formatDate(claim.received_date)}` : ''}
+                      {claim.processed_date ? ` · Processed ${formatDate(claim.processed_date)}` : ''}
                     </div>
-                    <div className="grid grid-cols-5 gap-2 pt-1 text-xs">
+                    <div className="grid grid-cols-6 gap-2 pt-1 text-xs">
                       <div>
                         <span className="text-gray-400 block">Billed</span>
                         <span className="font-medium text-gray-900">{formatCents(claim.billed)}</span>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block">Allowed</span>
+                        <span className="font-medium text-gray-900">{formatCents(claim.allowed)}</span>
                       </div>
                       <div>
                         <span className="text-gray-400 block">Plan Paid</span>

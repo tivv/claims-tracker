@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.alerts import compute_flags
+from app.claim_summary import get_coinsurance_pcts
 from app.config import plan_year_dates
 from app.database import get_db
 from app.models import Submission
@@ -29,9 +30,12 @@ def get_dashboard(year: Optional[int] = None, db: Session = Depends(get_db)):
     counts = DashboardCounts()
     alerts: list[DashboardAlert] = []
     latest_ingest = latest_ingest_at(db)
+    in_pct, oon_pct = get_coinsurance_pcts(db)
 
     for sub in submissions:
-        flags = compute_flags(sub, sub.matches, latest_ingest_at=latest_ingest)
+        flags = compute_flags(
+            sub, sub.matches, latest_ingest_at=latest_ingest, in_pct=in_pct, oon_pct=oon_pct
+        )
         for flag in flags:
             alerts.append(DashboardAlert(
                 submission_id=sub.id,
@@ -51,6 +55,8 @@ def get_dashboard(year: Optional[int] = None, db: Session = Depends(get_db)):
                 counts.underpaid += 1
             elif flag.flag == "BILLED_MISMATCH":
                 counts.billed_mismatch += 1
+            elif flag.flag == "PROCESSED_AS_OON":
+                counts.processed_as_oon += 1
             elif flag.flag == "OVERPAID":
                 counts.overpaid += 1
             elif flag.flag == "VANISHED":

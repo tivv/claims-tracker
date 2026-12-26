@@ -3,7 +3,7 @@ from datetime import date, datetime
 from typing import Optional
 
 from app import config
-from app.claim_summary import extract_claims, summarize_claims
+from app.claim_summary import extract_claims, infer_claim_network, summarize_claims
 
 
 @dataclass
@@ -18,7 +18,13 @@ def _fmt_ts(dt: datetime) -> str:
     return dt.date().isoformat()
 
 
-def compute_flags(submission, matches=None, latest_ingest_at: Optional[datetime] = None) -> list[Alert]:
+def compute_flags(
+    submission,
+    matches=None,
+    latest_ingest_at: Optional[datetime] = None,
+    in_pct: int = 10,
+    oon_pct: int = 30,
+) -> list[Alert]:
     """Compute alert flags for a submission across its linked matches.
 
     `matches` may be a sequence of Match ORM objects, a single Match, or None.
@@ -33,10 +39,22 @@ def compute_flags(submission, matches=None, latest_ingest_at: Optional[datetime]
     # A resolution isn't permanent — app.resolution reopens it when new flags appear.
     if getattr(submission, "resolved_at", None) or getattr(submission, "superseded_by_id", None):
         return []
-    return compute_raw_flags(submission, matches, latest_ingest_at=latest_ingest_at)
+    return compute_raw_flags(
+        submission,
+        matches,
+        latest_ingest_at=latest_ingest_at,
+        in_pct=in_pct,
+        oon_pct=oon_pct,
+    )
 
 
-def compute_raw_flags(submission, matches=None, latest_ingest_at: Optional[datetime] = None) -> list[Alert]:
+def compute_raw_flags(
+    submission,
+    matches=None,
+    latest_ingest_at: Optional[datetime] = None,
+    in_pct: int = 10,
+    oon_pct: int = 30,
+) -> list[Alert]:
     """The flags a submission raises on its merits, ignoring any manual resolution.
 
     Callers wanting the user-visible flags want compute_flags. This variant exists for
@@ -105,25 +123,47 @@ def compute_raw_flags(submission, matches=None, latest_ingest_at: Optional[datet
         }))
 
     if approved:
+        # `expected_reimbursement` represents the expected Allowed amount (typically
+        # 100% of billed) — comparing against `summary.allowed` avoids false alerts
+        # whenever deductible/coinsurance shift across reprocessings.
         expected = submission.expected_reimbursement
-        threshold = max(config.UNDERPAID_MIN_CENTS, int(expected * config.UNDERPAID_PCT))
+        tolerance = config.UNDERPAID_TOLERANCE_CENTS
 
         # OVERPAID fires immediately even if another linked claim is Pending,
-        # since total paid can only increase further.
-        overpaid_by = summary.plan_paid - expected
-        if overpaid_by > threshold:
+        # since total allowed can only increase further.
+        overpaid_by = summary.allowed - expected
+        if overpaid_by > tolerance:
             alerts.append(Alert("OVERPAID", "info", {
                 "expected_cents": expected,
+                "allowed_cents": summary.allowed,
                 "plan_paid_cents": summary.plan_paid,
                 "diff_cents": overpaid_by,
             }))
 
+        # Detect in-network-exception claims processed at OON coinsurance (~30% vs 10%).
+        if submission.network_treatment == "in_network_exception":
+            oon_claims = []
+            oon_rates = []
+            for c in approved:
+                inferred, rate = infer_claim_network(c, in_pct=in_pct, oon_pct=oon_pct)
+                if inferred == "out_of_network":
+                    oon_claims.append(c.claim_number)
+                    if rate is not None:
+                        oon_rates.append(rate)
+            if oon_claims:
+                alerts.append(Alert("PROCESSED_AS_OON", "yellow", {
+                    "claim_numbers": oon_claims,
+                    "coinsurance_pct": oon_rates[0] if oon_rates else oon_pct,
+                    "expected_pct": in_pct,
+                }))
+
         # Hold shortfall and billed-mismatch checks while any linked claim is still Pending.
         if not pending:
-            underpaid_by = expected - summary.plan_paid
-            if underpaid_by > threshold:
+            underpaid_by = expected - summary.allowed
+            if underpaid_by > tolerance:
                 alerts.append(Alert("UNDERPAID", "yellow", {
                     "expected_cents": expected,
+                    "allowed_cents": summary.allowed,
                     "plan_paid_cents": summary.plan_paid,
                     "diff_cents": underpaid_by,
                 }))

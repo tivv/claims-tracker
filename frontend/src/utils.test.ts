@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeExpected, formatDateRange, isInterestingSubmission, maskName, statusBreakdown } from './utils'
+import { compareNullable, computeExpected, formatDateRange, isInterestingSubmission, maskName, statusBreakdown } from './utils'
 
 describe('maskName', () => {
   it('returns the value unchanged when redact is off', () => {
@@ -76,5 +76,20 @@ describe('formatDateRange & statusBreakdown', () => {
       billed: 0, plan_discount: 0, allowed: 0, plan_paid: 0, additional_savings: 0,
       deductible: 0, coinsurance: 0, copay: 0, not_covered: 0, your_cost: 0, all_billed: 0,
     })).toBe('2 Approved, 1 Denied')
+  })
+})
+
+describe('compareNullable', () => {
+  it('always sorts null/empty values to the bottom in both directions', () => {
+    const dates = [null, '2026-04-22', '2026-02-05', '']
+    const asc = [...dates].sort((a, b) => compareNullable(a, b, 'asc'))
+    expect(asc.slice(0, 2)).toEqual(['2026-02-05', '2026-04-22'])
+    const desc = [...dates].sort((a, b) => compareNullable(a, b, 'desc'))
+    expect(desc.slice(0, 2)).toEqual(['2026-04-22', '2026-02-05'])
+  })
+
+  it('sorts numbers numerically', () => {
+    expect([100, 20, 3].sort((a, b) => compareNullable(a, b, 'asc'))).toEqual([3, 20, 100])
+    expect([100, 20, 3].sort((a, b) => compareNullable(a, b, 'desc'))).toEqual([100, 20, 3])
   })
 })

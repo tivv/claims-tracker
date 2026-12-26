@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.alerts import Alert, compute_raw_flags
+from app.claim_summary import get_coinsurance_pcts
 from app.models import AnthemClaim, Match, Submission
 
 
@@ -35,6 +36,7 @@ def reopen_resolved(db: Session) -> list[str]:
     Called after each claims ingest — the point at which new Anthem data arrives.
     """
     latest_ingest = db.scalar(select(func.max(AnthemClaim.last_seen_at)))
+    in_pct, oon_pct = get_coinsurance_pcts(db)
     resolved = db.scalars(
         select(Submission)
         .where(Submission.resolved_at.is_not(None))
@@ -43,7 +45,9 @@ def reopen_resolved(db: Session) -> list[str]:
 
     reopened: list[str] = []
     for sub in resolved:
-        flags = compute_raw_flags(sub, sub.matches, latest_ingest_at=latest_ingest)
+        flags = compute_raw_flags(
+            sub, sub.matches, latest_ingest_at=latest_ingest, in_pct=in_pct, oon_pct=oon_pct
+        )
         if {f.flag for f in flags} - parse_snapshot(sub.resolved_flags):
             sub.resolved_at = None
             sub.resolved_flags = None

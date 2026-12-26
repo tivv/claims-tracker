@@ -53,34 +53,34 @@ export default function LinkClaimsModal({
 
   const preview = useMemo(() => {
     const existingApprovedBilled = submission.anthem_totals?.billed ?? 0
-    const existingApprovedPaid = submission.anthem_totals?.plan_paid ?? 0
+    const existingApprovedAllowed = submission.anthem_totals?.allowed ?? 0
     const existingAllBilled = submission.anthem_totals?.all_billed ?? 0
 
     let addedApprovedBilled = 0
-    let addedApprovedPaid = 0
+    let addedApprovedAllowed = 0
     let addedAllBilled = 0
     for (const c of candidates ?? []) {
       if (!selected.has(c.claim_number)) continue
       addedAllBilled += c.billed
       if (c.status === 'Approved') {
         addedApprovedBilled += c.billed
-        addedApprovedPaid += c.plan_paid
+        addedApprovedAllowed += c.allowed
       }
     }
 
     const totalApprovedBilled = existingApprovedBilled + addedApprovedBilled
-    const totalApprovedPaid = existingApprovedPaid + addedApprovedPaid
+    const totalApprovedAllowed = existingApprovedAllowed + addedApprovedAllowed
     const totalAllBilled = existingAllBilled + addedAllBilled
     const billedDiff = totalApprovedBilled - submission.amount_billed
-    const paidDiff = totalApprovedPaid - submission.expected_reimbursement
+    const allowedDiff = totalApprovedAllowed - submission.expected_reimbursement
     const billedMatches = Math.abs(billedDiff) <= 100 && totalApprovedBilled > 0
 
     return {
       totalApprovedBilled,
-      totalApprovedPaid,
+      totalApprovedAllowed,
       totalAllBilled,
       billedDiff,
-      paidDiff,
+      allowedDiff,
       billedMatches,
     }
   }, [candidates, selected, submission])
@@ -179,14 +179,14 @@ export default function LinkClaimsModal({
             </div>
           )}
           <div className="flex justify-between items-center">
-            <span className="text-gray-600">Approved Plan Paid vs Expected</span>
+            <span className="text-gray-600">Approved Allowed vs Expected</span>
             <span className="font-medium">
-              {formatCents(preview.totalApprovedPaid)} / {formatCents(submission.expected_reimbursement)}{' '}
-              {preview.paidDiff === 0 ? (
+              {formatCents(preview.totalApprovedAllowed)} / {formatCents(submission.expected_reimbursement)}{' '}
+              {preview.allowedDiff === 0 ? (
                 <span className="text-green-700 font-semibold">✓</span>
               ) : (
                 <span className="text-gray-500">
-                  ({preview.paidDiff > 0 ? '+' : ''}{formatCents(preview.paidDiff)})
+                  ({preview.allowedDiff > 0 ? '+' : ''}{formatCents(preview.allowedDiff)})
                 </span>
               )}
             </span>

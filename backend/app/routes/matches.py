@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.claim_summary import get_coinsurance_pcts
 from app.database import get_db
 from app.matching import classify_matches, load_matching_inputs, normalize
 from app.models import AnthemClaim, Match, ProviderAlias, Submission
@@ -57,11 +58,12 @@ def get_suggestions(db: Session = Depends(get_db)):
         db, submissions=active_subs
     )
     latest_ingest = latest_ingest_at(db)
+    in_pct, oon_pct = get_coinsurance_pcts(db)
 
     return [
         MatchSuggestion(
-            submission=_sub_to_response(outcome.submission, latest_ingest),
-            candidates=[_claim_to_response(c) for c in outcome.claims],
+            submission=_sub_to_response(outcome.submission, latest_ingest, in_pct=in_pct, oon_pct=oon_pct),
+            candidates=[_claim_to_response(c, in_pct=in_pct, oon_pct=oon_pct) for c in outcome.claims],
             recommended_claim_numbers=outcome.recommended_claim_numbers,
         )
         for outcome in classify_matches(submissions, unmatched_claims, aliases)
